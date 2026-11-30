@@ -980,6 +980,26 @@ test("a streamed reply: the worker's starved and fed reports reach the say's onS
   }
 })
 
+test('a say waiting for the worker to start is dropped at its hello when another window stopped meanwhile', { skip, timeout: 20000 }, async () => {
+  const { w, store, readPlayed, close } = windows(1)
+  const rt = w[0].rt
+  try {
+    // Said while the worker starts: it waits in pending for the hello.
+    const p = rt.say(reply('s1', 'Before the stop.', 't1', { stream: true }))
+    // Another window's Stop or Pause all, before this worker said hello: the shared stamp only.
+    await store.set('stoppedAt', Date.now() + 1)
+    await until(() => rt.state().worker === 'up', 'connected')
+    const r = await Promise.race([p, sleep(3000).then(() => ({ result: 'still waiting' }))])
+    assert.equal(r.result, 'stopped')
+    // One said after the stop still goes.
+    await sleep(5)
+    assert.equal((await rt.say(reply('s2', 'After the stop.', 't2'))).result, 'played')
+    assert.deepEqual(readPlayed().map((x) => x.id), ['s2'])
+  } finally {
+    close()
+  }
+})
+
 test('a streamed reply ended while the worker starts goes as one whole say; a stop of its tab stops it', { skip, timeout: 20000 }, async () => {
   const { w, readPlayed, close } = windows(1)
   const rt = w[0].rt

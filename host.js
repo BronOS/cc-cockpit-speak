@@ -28,7 +28,7 @@ const CLI = require('./lib/cli')
 const REC = require('./lib/recent')
 const LANG = require('./lib/languages')
 
-const STOPPED_KEY = 'stoppedAt'
+const STOPPED_KEY = 'stoppedAt' // lib/runtime.js KEY_STOPPED reads it too, at a worker's hello
 const SETTINGS_POLL_MS = 5000
 const GROUPS_TIMEOUT_MS = 3000
 const MAX_REASON = 120
