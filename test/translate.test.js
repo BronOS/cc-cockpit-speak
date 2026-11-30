@@ -548,17 +548,17 @@ test('the reminder after the fence: for a voice that reads only its own script, 
 
 test('the word map: words by their core, only listed words in Cyrillic of a sane length are taken, each put in place', () => {
   const { mapWords, parseMap, applyMap, MAP_PROMPTS } = require('../lib/translate')
-  const text = 'Bluetooth на этом Mac, 82 новых коммита (v0.30.0); team-lead. Mac'
+  const text = 'Wifi на этом Mac, 64 новых файла (v2.1.4); build-bot. Mac'
   const words = mapWords(text)
-  assert.deepEqual(words, ['Bluetooth', 'Mac', '82', 'v0.30.0', 'team-lead'])
-  const answer = ['Вот ответ:', 'Bluetooth\tблютус', 'Mac\tмак', '82\tвосемьдесят два', 'v0.30.0\tv ноль', 'team-lead\tтим-лид',
-    'Other\tдругое', 'Mac2\tмак', '82\t' + 'а'.repeat(40), 'team-lead\t'].join('\n')
+  assert.deepEqual(words, ['Wifi', 'Mac', '64', 'v2.1.4', 'build-bot'])
+  const answer = ['Вот ответ:', 'Wifi\tвайфай', 'Mac\tмак', '64\tшестьдесят четыре', 'v2.1.4\tv два', 'build-bot\tбилд-бот',
+    'Other\tдругое', 'Mac2\tмак', '64\t' + 'а'.repeat(40), 'build-bot\t'].join('\n')
   const map = parseMap(answer, words)
-  assert.deepEqual([...map.keys()], ['Bluetooth', 'Mac', '82', 'team-lead'])
-  assert.equal(map.get('82'), 'восемьдесят два', 'the over-long form for 82 is not taken')
-  assert.equal(applyMap(text, map), 'блютус на этом мак, восемьдесят два новых коммита (v0.30.0); тим-лид. мак')
+  assert.deepEqual([...map.keys()], ['Wifi', 'Mac', '64', 'build-bot'])
+  assert.equal(map.get('64'), 'шестьдесят четыре', 'the over-long form for 64 is not taken')
+  assert.equal(applyMap(text, map), 'вайфай на этом мак, шестьдесят четыре новых файла (v2.1.4); билд-бот. мак')
   // Only Cyrillic letters, spaces, hyphens and apostrophes, at most five words: a note or a sentence is not a word.
-  const strict = parseMap(['Wood\tвуд... (передано как есть)', 'Big\tочень очень очень очень очень длинно', 'O\tо\'кей', 'Z\tзет.', 'D7\tди-семь'].join('\n'), ['Wood', 'Big', 'O', 'Z', 'D7'])
+  const strict = parseMap(['Wifi\tвайфай... (оставлено как есть)', 'Big\tочень очень очень очень очень длинно', 'O\tо\'кей', 'Z\tзет.', 'D7\tди-семь'].join('\n'), ['Wifi', 'Big', 'O', 'Z', 'D7'])
   assert.deepEqual([...strict], [['O', "о'кей"], ['D7', 'ди-семь']])
   assert.ok(MAP_PROMPTS.ru.startsWith('You help a Russian voice that cannot read Latin letters or digits.'))
   assert.deepEqual(Object.keys(MAP_PROMPTS), ['ru'])

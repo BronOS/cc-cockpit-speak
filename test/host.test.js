@@ -852,3 +852,25 @@ test('a word map that fails: the held sentence is said unfixed, and the end line
     s.done()
   }
 })
+
+test('a stop while the word map runs kills it, and nothing more of the reply is said', T, async () => {
+  const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_MAP: 'hang' } })
+  try {
+    await saveSettings(s.f, RU)
+    await settle()
+    s.f.sessions([waiting('a'), waiting('b')])
+    s.f.reply(reply('a', 'First one. Run 2 tests now.'))
+    const isMap = (c) => c.argv[c.argv.indexOf('--output-format') + 1] === 'json'
+    await until(() => s.children.some(isMap))
+    const map = s.children.find(isMap)
+    await settle(100)
+    assert.ok(alive(map.pid))
+    s.f.markerClick({ tabId: 'a', toggleId: 'speak' })
+    await until(() => !alive(map.pid))
+    await settle(200)
+    assert.deepEqual(s.rt.appends(), [])
+    assert.equal(s.speak.last.error, null)
+  } finally {
+    s.done()
+  }
+})
