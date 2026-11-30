@@ -618,14 +618,14 @@ test('a translation that fails after its first sentence stops the reading there:
   }
 })
 
-test('a translation that stalls after its first sentence stops the reading there', T, async () => {
-  const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_MODE: 'stall' }, translatorOptions: { stallMs: 300 } })
+test('a translation with no new text for its idle bound stops the reading there', T, async () => {
+  const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_MODE: 'stall' }, translatorOptions: { idleMs: 300 } })
   try {
     await saveSettings(s.f, RU)
     s.f.reply(reply('a', 'First one. Second one.'))
     await until(() => s.rt.ends().length === 1)
     assert.equal(s.rt.says().length, 1)
-    assert.match(s.speak.last.error, /translation: the translation stalled: no new text for 0\.3 s; stopped reading there/)
+    assert.match(s.speak.last.error, /translation: no new text for 0\.3 s; stopped reading there/)
   } finally {
     s.done()
   }

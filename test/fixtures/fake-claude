@@ -15,6 +15,10 @@
 // result line with is_error, exit 0), restart (the first sentence, then a second message_start and the answer again),
 // no-partial (no stream events: only the assistant message and the result, as a claude that ignores
 // --include-partial-messages).
+// Per piece, by a marker in the text it got (a reply's pieces run as separate claude runs), stream-json only:
+// FAKE_CLAUDE_SLOW_ON + FAKE_CLAUDE_SLOW_MS: such a run waits that long before its text; FAKE_CLAUDE_HANG_ON: such a run
+// hangs before its text (31 s, then exits); FAKE_CLAUDE_FAIL_ON: such a run fails before its text (stderr, exit 1),
+// only once when FAKE_CLAUDE_FAIL_ONCE names a file (made by the first failure).
 // FAKE_CLAUDE_HELP_DROP: a flag to leave out of --help. FAKE_CLAUDE_ARGV: a file each run appends its argv to (JSON, one
 // line). FAKE_CLAUDE_STDIN: a file each run appends its stdin to (JSON string, one line).
 const fs = require('node:fs')
@@ -75,6 +79,17 @@ async function streamJson(answer) {
   }
   event({ type: 'message_start', message: { id: 'msg_fake', type: 'message', role: 'assistant', content: [] } })
   if (mode === 'hang') return void setTimeout(() => process.exit(0), 31000)
+  const on = (name) => process.env[name] && answer.includes(process.env[name])
+  if (on('FAKE_CLAUDE_HANG_ON')) return void setTimeout(() => process.exit(0), 31000)
+  if (on('FAKE_CLAUDE_FAIL_ON')) {
+    const once = process.env.FAKE_CLAUDE_FAIL_ONCE
+    if (!once || !fs.existsSync(once)) {
+      if (once) fs.writeFileSync(once, '')
+      process.stderr.write('Error: this piece broke\n')
+      process.exit(1)
+    }
+  }
+  if (on('FAKE_CLAUDE_SLOW_ON')) await sleep(Number(process.env.FAKE_CLAUDE_SLOW_MS) || 1000)
   event({ type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } })
   delta(0, { type: 'thinking_delta', thinking: 'Never said. Not a sentence of the answer. ' })
   event({ type: 'content_block_stop', index: 0 })
@@ -107,6 +122,6 @@ async function streamJson(answer) {
     out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'quoted: ' + text, session_id: 'fake' })
     return
   }
-  out({ type: 'result', subtype: 'success', is_error: false, result: text, session_id: 'fake' })
+  out({ type: 'result', subtype: 'success', is_error: false, result: text, session_id: 'fake', usage: { input_tokens: 2, output_tokens: text.length, cache_read_input_tokens: 100, cache_creation_input_tokens: 10 } })
   if (mode === 'print-fail') process.exitCode = 1
 }

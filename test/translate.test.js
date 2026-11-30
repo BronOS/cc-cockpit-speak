@@ -235,7 +235,9 @@ test('the stream parser reads a recorded stream-json run: text deltas only, then
   assert.deepEqual(events[0], { start: true })
   const text = events.filter((e) => typeof e.text === 'string').map((e) => e.text).join('')
   assert.equal(text, 'Здравствуйте. Сборка прошла успешно. Запустите тесты ещё раз.')
-  assert.deepEqual(events.at(-1), { result: { error: null, text } })
+  assert.deepEqual(events.at(-1), { result: { error: null, text, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } })
+  const withUsage = { type: 'result', subtype: 'success', is_error: false, result: 'x', usage: { input_tokens: 2, output_tokens: 34, cache_read_input_tokens: 7, cache_creation_input_tokens: 672 } }
+  assert.deepEqual(streamLine(JSON.stringify(withUsage)).result.usage, { input: 2, output: 34, cacheRead: 7, cacheWrite: 672 })
   assert.equal(streamLine('not json'), null)
   assert.equal(streamLine(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'x.' } } })), null)
   assert.deepEqual(streamLine(JSON.stringify({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'secret' })).result.error, 'error_during_execution')
@@ -368,14 +370,14 @@ test('a streamed run with no text within the first bound fails before anything i
   }
 })
 
-test('a stream that stalls after its first sentence stops there', T, async () => {
-  const s = setup({ FAKE_CLAUDE_MODE: 'stall' }, { stallMs: 400 })
+test('a run with no new text for its idle bound stops there, after its first sentence too', T, async () => {
+  const s = setup({ FAKE_CLAUDE_MODE: 'stall' }, { idleMs: 400 })
   try {
     const { got, p } = streamed(s, 'First one. Second one. Third.')
     const r = await p
     assert.deepEqual(got, ['RU(First one.'])
     assert.deepEqual([r.ok, r.said], [false, true])
-    assert.match(r.reason, /stalled: no new text for 0\.4 s/)
+    assert.match(r.reason, /no new text for 0\.4 s/)
   } finally {
     s.done()
   }
@@ -472,8 +474,59 @@ test('an abort kills the streamed run at once, before or after its first sentenc
     const ac = new AbortController()
     const { p } = streamed(h, 'Hello.', { signal: ac.signal })
     setTimeout(() => ac.abort(), 300)
-    assert.deepEqual(await p, { ok: false, reason: 'cancelled', said: false, firstMs: null })
+    assert.deepEqual(await p, { ok: false, reason: 'cancelled', said: false, firstMs: null, usage: null })
   } finally {
     h.done()
+  }
+})
+
+// ---- the slots: at most a few live runs per host ----
+
+test('slots: at most max live, first come first served, a front one first, an abort while queued never starts', T, async () => {
+  const { createSlots } = require('../lib/translate')
+  const slots = createSlots(2)
+  const order = []
+  const take = (name, o = {}) => slots.acquire(o.signal, o).then((r) => (r && order.push(name), r))
+  const a = await take('a')
+  const b = await take('b')
+  const ac = new AbortController()
+  const c = take('c')
+  const d = take('d', { signal: ac.signal })
+  const e = take('e')
+  const f = take('f', { front: true })
+  assert.deepEqual(slots.stats(), { live: 2, queued: 4 })
+  ac.abort()
+  assert.equal(await d, null)
+  a()
+  a() // twice is once
+  await new Promise((r) => setImmediate(r))
+  assert.deepEqual(order, ['a', 'b', 'f'])
+  b()
+  await new Promise((r) => setImmediate(r))
+  assert.deepEqual(order, ['a', 'b', 'f', 'c'])
+  assert.deepEqual(slots.stats(), { live: 2, queued: 1 })
+  void e
+})
+
+test('a translator runs at most maxRuns claude processes at once; the rest wait their turn', T, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'speak-tr-'))
+  const p = processes({ FAKE_CLAUDE_MODE: 'ok', FAKE_CLAUDE_DELTA_MS: '30' })
+  let live = 0
+  let most = 0
+  const spawn = (argv, o) => {
+    const c = p.spawn(argv, o)
+    live++
+    most = Math.max(most, live)
+    c.onExit(() => live--)
+    return c
+  }
+  const tr = createTranslator({ spawn, cwd: dir, bin: FAKE, maxRuns: 2 })
+  try {
+    const rs = await Promise.all([1, 2, 3, 4, 5].map((i) => tr.translateStream('Piece number ' + i + ' is here.', PICK)))
+    assert.ok(rs.every((r) => r.ok))
+    assert.equal(most, 2)
+  } finally {
+    p.killAll()
+    fs.rmSync(dir, { recursive: true, force: true })
   }
 })
