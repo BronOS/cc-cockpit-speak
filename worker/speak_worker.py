@@ -174,6 +174,7 @@ class Voices:
         self.loaded = {"en": threading.Event(), "ru": threading.Event()}
         self.load_timed_out = {}
         self.n = 0
+        self.n_lock = threading.Lock()
 
     def available(self):
         return {"en": os.path.exists(os.path.join(self.models, "kokoro-v1.0.onnx")),
@@ -233,8 +234,12 @@ class Voices:
                 raise ValueError("this voice does not speak this language")
             samples, rate = self.kokoro.create(text, voice=voice, speed=speed, lang=kl)
             samples = fit_level(samples)
-        self.n += 1
-        path = os.path.join(self.tmp, f"piece-{os.getpid()}-{self.n}.wav")
+        # Two synths can run at once (a reply's next piece is made while an announcement cutting in is): the file's
+        # number is taken in one step under a lock, so they never write the same file.
+        with self.n_lock:
+            self.n += 1
+            n = self.n
+        path = os.path.join(self.tmp, f"piece-{os.getpid()}-{n}.wav")
         soundfile.write(path, samples, rate)
         return path
 
@@ -389,7 +394,6 @@ class Item:
         # A streamed reply: open while its host may still append text (only from conn, the one that said it). A
         # repeat plays a row's whole text and is never open.
         self.open = bool(msg.get("stream")) and self.kind == "reply" and not self.repeat
-        self.touched = now  # the last say or append
         self.appends = 0
         # Since when the voice has played all of this open item's text and waits for more (None while it has some):
         # the host hears it ("starved", then "fed"), which is what its own stall counts, and the idle bound counts
@@ -478,7 +482,6 @@ class Queue:
                 return self._close_stream(item, "too long")
             item.text = f"{item.text} {text}"
             item.appends += 1
-            item.touched = self.clock()
             self._fed(item)
             self._recent_text(item, broadcast=False)  # the panel gets the whole text at the end
             self.cv.notify_all()
