@@ -6,7 +6,7 @@ function fakeCtx({ serverMode = false, sessions = [], groups = null, noToggles =
   const store = new Map()
   const L = { reply: [], change: [], allChange: [], marker: [], page: [], panel: [], action: [] }
   // Every window's Claude tabs (list and onChange with { scope: 'all' }); by default this window's own.
-  let all = allTabs || sessions.map((s) => ({ tabId: s.tabId, own: true, project: { name: 'cc-cockpit' }, status: s.status }))
+  let all = allTabs || sessions.map((s) => ({ tabId: s.tabId, own: true, project: { name: require('node:path').basename(projectDir) }, status: s.status }))
   const focusCalls = []
   const panelPosts = []
   const headers = []

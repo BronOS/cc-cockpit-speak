@@ -80,6 +80,8 @@ function createSpeak(ctx, deps = {}) {
   const hasFocus = !!ctx.sessions && typeof ctx.sessions.focus === 'function'
   let openTabs = null
   const closedTabs = new Set()
+  // A tab's project name as the app shows it (every window's summaries); the folder's name until it is known.
+  const projectNames = new Map()
   const tabNames = new Map()
   const project = REC.projectName(ctx.projectDir)
   const hasPanels = !!ctx.panels && typeof ctx.panels.post === 'function' && typeof ctx.panels.onMessage === 'function'
@@ -629,7 +631,7 @@ function createSpeak(ctx, deps = {}) {
       const res = await runtime.say({
         id: crypto.randomUUID(),
         kind: 'reply',
-        label: REC.labelFor({ kind: 'reply', project, tab: tabNames.get(r.tabId) }),
+        label: REC.labelFor({ kind: 'reply', project: projectNames.get(r.tabId) || project, tab: tabNames.get(r.tabId) }),
         tabId: r.tabId,
         stamp: t.stamp,
         text: plan.text,
@@ -731,6 +733,10 @@ function createSpeak(ctx, deps = {}) {
   function onAllSessions(list) {
     if (!Array.isArray(list)) return
     const next = new Set(list.filter((s) => s && typeof s.tabId === 'string').map((s) => s.tabId))
+    projectNames.clear()
+    for (const s of list) {
+      if (s && typeof s.tabId === 'string' && s.project && typeof s.project.name === 'string' && s.project.name.trim()) projectNames.set(s.tabId, s.project.name)
+    }
     const changed = !openTabs || next.size !== openTabs.size || [...next].some((t) => !openTabs.has(t))
     openTabs = next
     if (changed) pushPanel()

@@ -47,6 +47,23 @@ test('a reply names its project and tab; an announcement is its sentence', T, as
   }
 })
 
+test("a reply's label takes the project's name from the app when known, the folder's name otherwise", T, async () => {
+  const rt = stubRuntime()
+  const w = windowOf(rt, { ctx: { allTabs: [{ tabId: 'a', own: true, project: { name: 'Cockpit (main)' }, status: 'waiting' }] } })
+  try {
+    await settle()
+    w.f.reply(reply('a', 'One.'))
+    await until(() => rt.says().length === 1)
+    assert.equal(rt.says()[0].label, 'Reply · Cockpit (main) / speak-team')
+    w.f.allSessions([])
+    w.f.reply(reply('a', 'Two.'))
+    await until(() => rt.says().length === 2)
+    assert.equal(rt.says()[1].label, 'Reply · cc-cockpit / speak-team', 'the folder name when the app names none')
+  } finally {
+    w.speak.dispose()
+  }
+})
+
 test('a reply, a mail and a meeting said in two windows show in both panels, newest first', T, async () => {
   const rt = stubRuntime({}, { keepRecent: true })
   const one = windowOf(rt)

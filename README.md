@@ -71,7 +71,8 @@ All settings are app-wide and live on Speak's settings page:
 ## The Speak panel
 
 The **Speak** panel (a side panel; open it from the panel strip) lists the last 20 things Speak said, from every
-window, newest first. A reply is named by its project and tab ("Reply · cc-cockpit / speak-team"), and an Inbox item
+window, newest first. A reply is named by its project (as the app names it) and tab ("Reply · cc-cockpit /
+speak-team"), and an Inbox item
 or a meeting by its sentence.
 
 - **What is playing** is on top, with how far along it is and about how long is left. **Stop** stops that item
