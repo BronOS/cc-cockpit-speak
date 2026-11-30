@@ -79,14 +79,13 @@ function createSpeak(ctx, deps = {}) {
   const project = REC.projectName(ctx.projectDir)
   const hasPanels = !!ctx.panels && typeof ctx.panels.post === 'function' && typeof ctx.panels.onMessage === 'function'
   const serverMode = ctx.serverMode === true
-  // Test seams for checks against the real app (never on by default): with BRONOS_SPEAK_TEST=1, an absolute
-  // BRONOS_SPEAK_TEST_CLAUDE replaces the claude the translation runs (the runtime reads BRONOS_SPEAK_TEST_PLAYER).
-  // Speak's own switch, not the app's CC_COCKPIT_TEST: a plugin cannot tell a packaged app, and that flag promises
-  // never to be on in one. While either seam is honoured, ccc speak status and the page say "test mode".
-  const env = deps.env || process.env
-  const testOn = env.BRONOS_SPEAK_TEST === '1'
-  const testClaude = testOn && typeof env.BRONOS_SPEAK_TEST_CLAUDE === 'string' && env.BRONOS_SPEAK_TEST_CLAUDE.startsWith('/') ? env.BRONOS_SPEAK_TEST_CLAUDE : null
-  const testMode = testOn && (testClaude !== null || !!env.BRONOS_SPEAK_TEST_PLAYER)
+  // Test mode is the runtime's (a test-mode.json in the plugin's data folder makes the worker record pieces instead
+  // of playing them); the host only says so. Nothing here reads an environment variable: the app starts plugin hosts
+  // with an allow-listed env, and a switch naming a claude to run would let any same-user writer pick the binary.
+  const testMode = () => {
+    const st = state()
+    return !!st && st.testMode === true
+  }
   const hasToggles = typeof ctx.tabToggles === 'object' && ctx.tabToggles !== null
   const log = ctx.log || { info() {}, warn() {}, error() {} }
 
@@ -153,7 +152,7 @@ function createSpeak(ctx, deps = {}) {
           return { stdout: 'Stopped what was playing or waiting to be said.\n' }
         }
         const s = await fresh()
-        const facts = { st: state() || { phase: 'error', error: NO_RUNTIME }, s, last, onTabs: replies.onCount(), testMode }
+        const facts = { st: state() || { phase: 'error', error: NO_RUNTIME }, s, last, onTabs: replies.onCount(), testMode: testMode() }
         return { stdout: p.json ? CLI.statusJson(facts) : CLI.statusText(facts) }
       })
     )
@@ -188,7 +187,7 @@ function createSpeak(ctx, deps = {}) {
     return {
       type: 'state',
       serverMode,
-      testMode,
+      testMode: testMode(),
       settings: await fresh(),
       runtime: state(),
       voices: voices(),
@@ -315,7 +314,7 @@ function createSpeak(ctx, deps = {}) {
     return {
       type: 'state',
       serverMode,
-      testMode,
+      testMode: testMode(),
       ready: ready(),
       unavailable: serverMode ? DESKTOP_ONLY : ready() ? null : unavailableReason(st),
       installing: st && st.phase === 'installing' && st.installing ? st.installing : null,
@@ -380,7 +379,14 @@ function createSpeak(ctx, deps = {}) {
    * list the page holds. Repeat plays even while paused: Pause all stops what Speak says by itself, and a Repeat
    * is the person asking.
    */
+  /**
+   * Speak is the owner's: what it says is every project's replies and mail, on the owner's speakers. It declares
+   * nothing that shows it to guests, and a view whose access is not the owner's still gets nothing and moves nothing.
+   */
+  const isOwner = (from) => !!from && from.access === 'owner'
+
   async function onPanelMessage(m, from) {
+    if (!isOwner(from)) return undefined
     const to = from && typeof from.view === 'string' ? { view: from.view } : undefined
     const answer = (msg) => {
       try {
@@ -425,8 +431,8 @@ function createSpeak(ctx, deps = {}) {
       )
       if (typeof ctx.panels.onAction === 'function') {
         keep(
-          ctx.panels.onAction(PANEL, (id) => {
-            if (serverMode || id !== 'pause') return
+          ctx.panels.onAction(PANEL, (id, from) => {
+            if (serverMode || id !== 'pause' || !isOwner(from)) return
             togglePause().catch((e) => fail('pause: ' + why(e)))
           })
         )
@@ -503,6 +509,12 @@ function createSpeak(ctx, deps = {}) {
     fail(NO_RUNTIME)
   }
   updateUnavailable(state())
+  {
+    // A window opened mid-item: the runtime's state names what is playing, so the card shows it before the next event.
+    const st = state()
+    const p = st && st.playing ? REC.playing({ ...st.playing, playing: true }) : null
+    if (p && !nowPlaying) nowPlaying = p
+  }
   if (runtime && typeof runtime.recent === 'function') {
     // The list as it is now (another window may have said things already); a newer onRecent wins.
     Promise.resolve()
@@ -517,7 +529,7 @@ function createSpeak(ctx, deps = {}) {
   // ---- what is said ----
 
   const spawn = deps.spawn || (ctx.processes && typeof ctx.processes.spawn === 'function' ? (argv, o) => ctx.processes.spawn(argv, o) : null)
-  const translator = spawn ? createTranslator({ spawn, cwd: ctx.appDataDir, ...(testClaude ? { bin: testClaude } : {}), ...(deps.translatorOptions || {}) }) : null
+  const translator = spawn ? createTranslator({ spawn, cwd: ctx.appDataDir, ...(deps.translatorOptions || {}) }) : null
 
   /** Work started at startedAt may still be said: not paused, and no stop (any window) since it started. */
   async function stillWanted(startedAt) {

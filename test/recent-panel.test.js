@@ -26,7 +26,6 @@ function windowOf(rt, { ctx = {}, procs, spawned = [] } = {}) {
     createRuntime: rt.createRuntime,
     createAnnouncer: () => ({ dispose() {} }),
     voices: VOICES,
-    env: {},
     ...(spawn ? { spawn, translatorOptions: { bin: FAKE } } : {}),
   })
   return { f, speak, spawned }
@@ -165,6 +164,20 @@ test("Stop on the card stops that item only, even when it plays from another win
   }
 })
 
+test('a window opened mid-item shows what is playing from the runtime state', T, async () => {
+  const rt = stubRuntime({ playing: { id: 'p9', tabId: 'x', piece: 2, pieces: 4, leftMs: 8000 } })
+  rt.emitRecent([{ id: 'p9', kind: 'calendar', label: 'Standup in 2 minutes.', text: 'Standup in 2 minutes.', lang: 'en', at: 1 }])
+  const w = windowOf(rt)
+  try {
+    w.f.panel({ type: 'ready' })
+    await until(() => w.f.panelPosts.some((p) => p.view === 'desktop'))
+    const now = w.f.panelPosts.find((p) => p.view === 'desktop').m.now
+    assert.deepEqual([now.id, now.piece, now.pieces, now.label], ['p9', 2, 4, 'Standup in 2 minutes.'])
+  } finally {
+    w.speak.dispose()
+  }
+})
+
 test('the card goes when the worker or the voices go, with no playing: false', T, async () => {
   const rt = stubRuntime()
   const w = windowOf(rt)
@@ -225,6 +238,37 @@ test("Pause all in the panel's header pauses everything and the icon turns to Re
   } finally {
     w.speak.dispose()
   }
+})
+
+test("a view that is not the owner's gets nothing and moves nothing", T, async () => {
+  const rt = stubRuntime({}, { keepRecent: true })
+  const w = windowOf(rt)
+  try {
+    await settle()
+    w.f.reply(reply('a', 'Hello.'))
+    await until(() => rt.says().length === 1)
+    const id = w.f.panelState().recent[0].id
+    const viewed = () => w.f.panelPosts.filter((p) => p.view === 'web:9').length
+    for (const access of ['read', 'write', undefined]) {
+      const from = { view: 'web:9', access }
+      for (const m of [{ type: 'ready' }, { type: 'repeat', id }, { type: 'stop', id }]) w.f.panelFrom(m, from)
+      w.f.panelActionFrom('pause', from)
+    }
+    await settle(20)
+    assert.equal(viewed(), 0, 'nothing posted to that view')
+    assert.deepEqual(rt.repeats(), [])
+    assert.deepEqual(rt.stops(), [])
+    const saved = await w.f.ctx.appStorage.get(SET.KEY)
+    assert.ok(!saved || saved.paused !== true, 'Pause all was not set')
+  } finally {
+    w.speak.dispose()
+  }
+})
+
+test('the manifest shows Speak to no guest', T, () => {
+  const m = require('../plugin.json')
+  assert.equal(m.guests, undefined)
+  assert.doesNotMatch(JSON.stringify(m), /guest/i)
 })
 
 test('server mode: the panel says Speak works in the desktop app only, and nothing starts', T, async () => {
