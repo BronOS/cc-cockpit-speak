@@ -1,0 +1,7 @@
+{
+  "name": "cc-cockpit-speak",
+  "private": true,
+  "scripts": {
+    "test": "node --test test/"
+  }
+}
