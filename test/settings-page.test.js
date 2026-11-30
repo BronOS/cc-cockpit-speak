@@ -75,3 +75,18 @@ test('only progress changed: patched in place; anything else redraws', T, () => 
   assert.equal(L.progressOnly(base, { ...base, runtime: { phase: 'ready', voices: { en: true } } }), false)
   assert.equal(L.progressOnly(null, base), false)
 })
+
+test("a voice option: its name, sex, and the accent for English only, from the pins", T, () => {
+  const P = require('../lib/pins')
+  const of = (lang, id) => L.voiceLabel(P.VOICES[lang].find((v) => v.id === id), lang)
+  assert.equal(of('en', 'af_heart'), 'Heart (female, American)')
+  assert.equal(of('en', 'bm_george'), 'George (male, British)')
+  assert.equal(of('es', 'ef_dora'), 'Dora (female)')
+  assert.equal(of('ru', 'xenia'), 'Xenia (female)')
+  assert.equal(of('pt-br', 'pm_alex'), 'Alex (male)')
+  for (const [lang, list] of Object.entries(P.VOICES)) {
+    for (const v of list) assert.match(L.voiceLabel(v, lang), /^\S.* \((female|male)(, (American|British))?\)$/, lang + ' ' + v.id)
+  }
+  assert.equal(L.voiceLabel({ id: 'x_new' }, 'en'), 'x_new', 'an entry with no label or sex: its id only')
+  assert.equal(L.voiceLabel({ label: 'Eve', sex: 'robot', accent: 'Martian' }, 'en'), 'Eve')
+})

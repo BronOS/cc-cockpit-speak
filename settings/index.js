@@ -78,7 +78,7 @@ function voiceSelect(id, lang, list, value, enabled) {
   return el(
     'select',
     { id, disabled: !enabled, onchange: (e) => change(['voices', lang], e.target.value) },
-    ...(list.length ? list : value ? [{ id: value, label: value }] : []).map((v) => option(v.id, v.label || v.id, v.id === value))
+    ...(list.length ? list : value ? [{ id: value, label: value }] : []).map((v) => option(v.id, L.voiceLabel(v, lang), v.id === value))
   )
 }
 
