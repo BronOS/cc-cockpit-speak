@@ -207,16 +207,16 @@ test('Play: a Kokoro language needs only the English install; Russian needs its 
   }
 })
 
-test('a claude that hangs past the timeout gives the English text and a status reason', T, async () => {
+test('a claude with no sentence within the first bound gives the English text and a status reason', T, async () => {
   const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_MODE: 'hang' }, translatorOptions: { timeoutMs: 300 } })
   try {
     await saveSettings(s.f, { translate: { to: 'ru', model: 'haiku', effort: 'default' } })
     s.f.reply(reply('a', 'Hello there.'))
     await until(() => s.rt.says().length === 1)
     assert.deepEqual([s.rt.says()[0].text, s.rt.says()[0].lang], ['Hello there.', 'en'])
-    assert.match(s.speak.last.error, /translation: the translation took over 0\.3 s; spoke the original text/)
+    assert.match(s.speak.last.error, /translation: no translated sentence within 0\.3 s; spoke the original text/)
     const out = await s.f.ccc(['status'])
-    assert.match(out.stdout, /Last error: +translation: the translation took over/)
+    assert.match(out.stdout, /Last error: +translation: no translated sentence within/)
   } finally {
     s.done()
   }
@@ -560,4 +560,125 @@ test("test mode is the runtime's: status, --json and the page say so only when i
 test('no environment variable reaches the host: a claude named in BRONOS_SPEAK_TEST_CLAUDE is never run', T, () => {
   const src = require('node:fs').readFileSync(path.join(__dirname, '..', 'host.js'), 'utf8')
   assert.doesNotMatch(src, /process\.env|BRONOS_SPEAK_TEST/)
+})
+
+// ---- a translated reply, said sentence by sentence as the translation is written ----
+
+const RU = { translate: { to: 'ru', model: 'haiku', effort: 'default' } }
+
+test('a translated reply starts on its first sentence, grows by appends in order, then ends', T, async () => {
+  const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_DELTA_MS: '15' } })
+  try {
+    await saveSettings(s.f, RU)
+    s.f.reply(reply('a', 'One is here. Two is there. Three.'))
+    await until(() => s.rt.ends().length === 1)
+    const [say] = s.rt.says()
+    assert.equal(s.rt.says().length, 1)
+    assert.deepEqual([say.text, say.lang, say.voice, say.stream, say.tabId, say.kind], ['RU(One is here.', 'ru', 'xenia', true, 'a', 'reply'])
+    const appends = s.rt.appends()
+    assert.ok(appends.length >= 1 && appends.every(([id]) => id === say.id))
+    assert.equal([say.text, ...appends.map(([, t]) => t)].join(' '), 'RU(One is here. Two is there. Three.)')
+    assert.deepEqual(s.rt.ends(), [say.id])
+    const at = (op) => s.rt.calls.findLastIndex((c) => c[0] === op)
+    assert.ok(at('end') > at('append') && at('append') > at('say'), 'say, then the appends, then end')
+    assert.equal(s.speak.last.error, null)
+    const run = s.spawned.find((a) => a.includes('-p'))
+    assert.equal(run[run.indexOf('--output-format') + 1], 'stream-json')
+  } finally {
+    s.done()
+  }
+})
+
+test('a translation that fails before its first sentence says the English original and why', T, async () => {
+  const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_MODE: 'fail' } })
+  try {
+    await saveSettings(s.f, RU)
+    s.f.reply(reply('a', 'Hello there.'))
+    await until(() => s.rt.says().length === 1)
+    const say = s.rt.says()[0]
+    assert.deepEqual([say.text, say.lang, say.stream], ['Hello there.', 'en', undefined])
+    assert.match(s.speak.last.error, /translation: claude exited with code 1: Error: something broke; spoke the original text/)
+    assert.deepEqual(s.rt.ends(), [])
+  } finally {
+    s.done()
+  }
+})
+
+test('a translation that fails after its first sentence stops the reading there: the item ends, no English', T, async () => {
+  const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_MODE: 'fail-mid' } })
+  try {
+    await saveSettings(s.f, RU)
+    s.f.reply(reply('a', 'First one. Second one.'))
+    await until(() => s.rt.ends().length === 1)
+    assert.deepEqual(s.rt.says().map((x) => [x.text, x.lang]), [['RU(First one.', 'ru']])
+    assert.deepEqual(s.rt.appends(), [])
+    assert.match(s.speak.last.error, /translation: claude exited with code 1: Error: the stream broke; stopped reading there/)
+  } finally {
+    s.done()
+  }
+})
+
+test('a translation that stalls after its first sentence stops the reading there', T, async () => {
+  const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_MODE: 'stall' }, translatorOptions: { stallMs: 300 } })
+  try {
+    await saveSettings(s.f, RU)
+    s.f.reply(reply('a', 'First one. Second one.'))
+    await until(() => s.rt.ends().length === 1)
+    assert.equal(s.rt.says().length, 1)
+    assert.match(s.speak.last.error, /translation: the translation stalled: no new text for 0\.3 s; stopped reading there/)
+  } finally {
+    s.done()
+  }
+})
+
+test("the tab's next turn while the translation streams: claude is killed, the item stopped and ended, no error", T, async () => {
+  const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_MODE: 'stall' } })
+  try {
+    await saveSettings(s.f, RU)
+    await settle()
+    s.f.sessions([waiting('a'), waiting('b')])
+    s.f.reply(reply('a', 'First one. Second one.'))
+    await until(() => s.rt.says().length === 1)
+    const t0 = Date.now()
+    s.f.sessions([working('a'), waiting('b')])
+    await until(() => s.rt.ends().length === 1) // the 15 s stall bound is not what ended it
+    assert.ok(Date.now() - t0 < 2000)
+    assert.deepEqual(s.rt.stops(), [{ tabId: 'a' }])
+    assert.equal(s.speak.last.error, null)
+  } finally {
+    s.done()
+  }
+})
+
+test('a streamed item ended by the worker first (replaced, a Stop click) ends its translation too', T, async () => {
+  const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_MODE: 'stall' } })
+  try {
+    await saveSettings(s.f, RU)
+    s.f.reply(reply('a', 'First one. Second one.'))
+    await until(() => s.rt.open().length === 1)
+    const id = s.rt.open()[0]
+    s.rt.finish(id, 'stopped')
+    await until(() => s.rt.ends().length === 1)
+    assert.match(s.speak.last.result, /reply: stopped/)
+    assert.equal(s.speak.last.error, null)
+  } finally {
+    s.done()
+  }
+})
+
+test('a newer reply in the same tab while the older one streams: the older run is killed and ended, the newer one said', T, async () => {
+  const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_MODE: 'stall' } })
+  try {
+    await saveSettings(s.f, RU)
+    s.f.reply(reply('a', 'Old one. More of it.'))
+    await until(() => s.rt.says().length === 1)
+    const old = s.rt.says()[0].id
+    s.f.reply(reply('a', 'New one. More of it.'))
+    await until(() => s.rt.says().length === 2)
+    assert.equal(s.rt.says()[1].text, 'RU(New one.')
+    await until(() => s.rt.ends().includes(old))
+    assert.ok(!s.rt.appends().some(([id]) => id === old))
+  } finally {
+    s.done()
+  }
 })

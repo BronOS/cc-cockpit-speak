@@ -3,7 +3,9 @@
 // where the person switched "Read replies aloud" on (core keeps that switch and delivers nothing else); new Inbox
 // items and upcoming meetings come through lib/announce.js. Each text is cleaned for speech (lib/clean.js),
 // translated when the person asked for it (lib/translate.js), and handed to the voice runtime (lib/runtime.js:
-// the one worker for the app, its queue, the player). The settings page and ccc speak are here too.
+// the one worker for the app, its queue, the player). A translated reply is handed over sentence by sentence while
+// the translation is written; an announcement (one sentence) once it is translated. The settings page and ccc speak
+// are here too.
 //
 // Rules this file keeps:
 //  - Never a say without an event: a reply only from onReply, an announcement only from the announcer.
@@ -589,39 +591,54 @@ function createSpeak(ctx, deps = {}) {
   }
 
   /**
-   * The text to say for markdown (a reply) or a sentence (an announcement), in the language the settings ask
-   * for: { text, lang, voice } or null (nothing to say, or cancelled). A failed translation speaks English and
-   * says why in the status.
+   * What the settings ask for markdown (a reply) or a sentence (an announcement): { en } to say it in English, or
+   * { en, to, source } to translate source into to (en is then the fallback); null when there is nothing to say.
+   * A translation that cannot run says why in the status, and English is said.
    */
-  let translations = 0
-  async function prepare(markdown, s, signal, { truncated = false, kind = 'reply' } = {}) {
+  function planFor(markdown, s, { truncated = false } = {}) {
     const english = limitSpeech(toSpeech(markdown), { truncated }).text
     if (!english.trim()) return null
     const en = { text: english, lang: 'en', voice: s.voices.en }
     const to = s.translate.to
-    if (to === 'off' || !LANG.CODES.includes(to)) return en
+    if (to === 'off' || !LANG.CODES.includes(to)) return { en }
     const st = state()
     if (LANG.ownInstall(to) && !(st && st.voices && st.voices[to])) {
       fail('translation: the ' + LANG.nameOf(to) + ' voices are not installed; spoke the original text')
-      return en
+      return { en }
     }
     if (!translator) {
       fail('translation: this app cannot run claude for a plugin (no ctx.processes); spoke the original text')
-      return en
+      return { en }
     }
-    const source = limitSpeech(toSpeech(markdown, { keepRussian: true }), { truncated }).text
-    // One line at the start and one at the end of each translation (ccc plugin logs bronos.speak): the kind, the
-    // model, the length and the time, never the text. A Repeat replays what was said and translates nothing.
+    return { en, to, source: limitSpeech(toSpeech(markdown, { keepRussian: true }), { truncated }).text }
+  }
+
+  // One line at the start and one at the end of each translation (ccc plugin logs bronos.speak): the kind, the model,
+  // the length, the time and, for a reply, the time to its first sentence; never the text. A Repeat replays what was
+  // said and translates nothing.
+  let translations = 0
+  function logStart(kind, s, source) {
     const n = ++translations
-    const t0 = Date.now()
     log.info(`speak: translation #${n} start: ${kind}, ${s.translate.model}/${s.translate.effort}, ${source.length} chars`)
-    const r = await translator.translate(source, { to, model: s.translate.model, effort: s.translate.effort, signal })
+    return n
+  }
+
+  /**
+   * An announcement's text, in the language the settings ask for: { text, lang, voice } or null (nothing to say, or
+   * cancelled). One sentence: translated whole, then said. A failed translation speaks English and says why.
+   */
+  async function prepare(markdown, s, signal, { kind }) {
+    const p = planFor(markdown, s)
+    if (!p || !p.to) return p && p.en
+    const n = logStart(kind, s, p.source)
+    const t0 = Date.now()
+    const r = await translator.translate(p.source, { to: p.to, model: s.translate.model, effort: s.translate.effort, signal })
     const result = r.ok ? 'ok' : r.reason === 'cancelled' || (signal && signal.aborted) ? 'cancelled' : 'failed'
     log.info(`speak: translation #${n} end: ${result}, ${Date.now() - t0} ms`)
-    if (r.ok) return { text: r.text, lang: to, voice: s.voices[to] }
+    if (r.ok) return { text: r.text, lang: p.to, voice: s.voices[p.to] }
     if (r.reason === 'cancelled' || (signal && signal.aborted)) return null
     fail('translation: ' + r.reason + '; spoke the original text')
-    return en
+    return p.en
   }
 
   async function onReply(r) {
@@ -632,25 +649,99 @@ function createSpeak(ctx, deps = {}) {
       const s = await fresh()
       if (!replies.current(r.tabId, t.gen)) return
       if (s.paused || !ready() || !runtime) return replies.settle(r.tabId, t.gen)
-      const plan = await prepare(r.text, s, t.signal, { truncated: r.truncated === true })
-      if (!plan || !replies.current(r.tabId, t.gen)) return
-      if (!(await stillWanted(startedAt)) || !replies.current(r.tabId, t.gen)) return
-      replies.settle(r.tabId, t.gen)
-      const res = await runtime.say({
-        id: crypto.randomUUID(),
+      const p = planFor(r.text, s, { truncated: r.truncated === true })
+      if (!p) return
+      const base = {
         kind: 'reply',
         label: REC.labelFor({ kind: 'reply', project: projectNames.get(r.tabId) || project, tab: tabNames.get(r.tabId) }),
         tabId: r.tabId,
         stamp: t.stamp,
-        text: plan.text,
-        lang: plan.lang,
-        voice: plan.voice,
         speed: s.speed,
-      })
-      noteResult('reply', res)
+      }
+      if (p.to) return await streamReply(r.tabId, t, s, p, base, startedAt)
+      await sayWhole(r.tabId, t, p.en, base, startedAt)
     } catch (e) {
       fail('reply: ' + why(e))
     }
+  }
+
+  /** A reply said whole (English, or the English fallback of a translation), unless it went stale meanwhile. */
+  async function sayWhole(tabId, t, plan, base, startedAt) {
+    if (!(await stillWanted(startedAt)) || !replies.current(tabId, t.gen)) return
+    replies.settle(tabId, t.gen)
+    const res = await runtime.say({ ...base, id: crypto.randomUUID(), text: plan.text, lang: plan.lang, voice: plan.voice })
+    noteResult('reply', res)
+  }
+
+  /**
+   * A translated reply, said sentence by sentence as the translation is written: the first sentences start the item
+   * at the worker (say with stream), later ones are appended to it, and it is ended once the translation is over.
+   * Before its first sentence a failure (or no sentence within 30 s) speaks the English original, as a one-shot
+   * translation did; after it, a failure or a stall stops the reading there (the item ends with what it has).
+   * Everything that makes a reply stale aborts the run (its claude killed): t.signal, which a newer reply, the
+   * tab's next turn, a stop or Pause all abort; and the item itself ending first (replaced, stopped, a Stop click).
+   * The reply is settled only once the stream is over, so a turn start until then still kills the run.
+   */
+  async function streamReply(tabId, t, s, p, base, startedAt) {
+    if (t.signal.aborted) return
+    const id = crypto.randomUUID()
+    const run = new AbortController()
+    const onStale = () => run.abort()
+    t.signal.addEventListener('abort', onStale, { once: true })
+    let said = null // runtime.say's promise, once the item started
+    let firstAt = null
+    // Hand-overs one at a time, in order: the first awaits stillWanted and starts the item, and an append must never
+    // overtake it.
+    let chain = Promise.resolve()
+    const deliver = async (text) => {
+      if (run.signal.aborted) return
+      if (said) {
+        if (replies.current(tabId, t.gen)) runtime.append(id, text)
+        return
+      }
+      if (!replies.current(tabId, t.gen) || !(await stillWanted(startedAt)) || !replies.current(tabId, t.gen) || run.signal.aborted) {
+        return run.abort()
+      }
+      said = Promise.resolve(runtime.say({ ...base, id, text, lang: p.to, voice: s.voices[p.to], stream: true }))
+      said.then(
+        (res) => {
+          noteResult('reply', res)
+          run.abort() // the item is over (said, replaced, stopped): nothing more of it is wanted
+        },
+        (e) => fail('reply: ' + why(e))
+      )
+    }
+    const n = logStart('reply', s, p.source)
+    const t0 = Date.now()
+    let r
+    try {
+      r = await translator.translateStream(p.source, {
+        to: p.to,
+        model: s.translate.model,
+        effort: s.translate.effort,
+        signal: run.signal,
+        onText: (text) => {
+          if (firstAt === null) firstAt = Date.now()
+          chain = chain.then(() => deliver(text)).catch((e) => fail('reply: ' + why(e)))
+        },
+      })
+      await chain
+    } finally {
+      t.signal.removeEventListener('abort', onStale)
+    }
+    const cancelled = !r.ok && (r.reason === 'cancelled' || run.signal.aborted)
+    const first = firstAt === null ? 'none' : `${firstAt - t0} ms`
+    log.info(`speak: translation #${n} end: ${r.ok ? 'ok' : cancelled ? 'cancelled' : 'failed'}, ${Date.now() - t0} ms, first sentence ${first}`)
+    if (said) {
+      runtime.end(id)
+      replies.settle(tabId, t.gen)
+      if (!r.ok && !cancelled) fail('translation: ' + r.reason + '; stopped reading there')
+      return
+    }
+    // Nothing said yet: either the reply went stale (nothing is said) or the translation failed (English is).
+    if (r.ok || cancelled) return
+    fail('translation: ' + r.reason + '; spoke the original text')
+    await sayWhole(tabId, t, p.en, base, startedAt)
   }
 
   function sayAnnouncement(a) {
