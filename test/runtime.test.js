@@ -4,6 +4,7 @@
 
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const cp = require('node:child_process')
 const fs = require('node:fs')
 const path = require('node:path')
 const { tmp, cleanup, sharedStore, makeCtx, until, sleep, PYTHON } = require('./helpers')
@@ -742,6 +743,59 @@ test('a data folder too long for its socket: the worker speaks from a moved priv
     assert.equal((await rt.say(reply('a', 'Hello.'))).result, 'played')
     assert.deepEqual(await rt.remove(), { ok: true })
     assert.ok(!fs.existsSync(L.socketDir))
+  } finally {
+    rt.close()
+  }
+})
+
+// ---------- languages ----------
+
+test('every language has its voices and a default among them; a voice of another language is refused', () => {
+  assert.deepEqual(pins.LANGS, ['en', 'ru', 'es', 'fr', 'it', 'pt-br', 'hi'])
+  for (const lang of pins.LANGS) {
+    const ids = pins.VOICES[lang].map((v) => v.id)
+    assert.ok(ids.length > 0, lang)
+    assert.equal(new Set(ids).size, ids.length, lang + ': no id twice')
+    assert.ok(ids.includes(pins.DEFAULT_VOICE[lang]), lang + ': its default is one of its voices')
+    for (const v of pins.VOICES[lang]) assert.ok(v.label && v.accent && (v.sex === 'female' || v.sex === 'male'), v.id)
+    const base = { id: 'x', kind: 'reply', text: 'Hi.', lang }
+    assert.equal(typeof sayMessage({ ...base, voice: pins.DEFAULT_VOICE[lang] }), 'object', lang)
+  }
+  const ask = (lang, voice) => sayMessage({ id: 'x', kind: 'reply', text: 'Hi.', lang, voice })
+  assert.equal(ask('en', 'ef_dora'), 'unknown voice')
+  assert.equal(ask('es', 'af_heart'), 'unknown voice')
+  assert.equal(ask('hi', 'xenia'), 'unknown voice')
+  assert.equal(ask('pt-br', 'jf_alpha'), 'unknown voice')
+  assert.equal(ask('pt', 'pf_dora'), 'bad lang')
+  assert.equal(ask('de', 'af_heart'), 'bad lang')
+})
+
+test('the worker knows the same languages and says each pins voice in its own language', { skip }, () => {
+  const script = [
+    'import json, sys',
+    'sys.path.insert(0, sys.argv[1])',
+    'import speak_worker as w',
+    'pairs = json.loads(sys.argv[2])',
+    'print(json.dumps({"langs": list(w.LANGS), "map": [[l, v, w.kokoro_lang(v, l)] for l, v in pairs]}))',
+  ].join('\n')
+  const pairs = pins.LANGS.filter((l) => l !== 'ru').flatMap((l) => pins.VOICES[l].map((v) => [l, v.id]))
+  const out = JSON.parse(cp.execFileSync(PYTHON, ['-I', '-B', '-c', script, path.join(__dirname, '..', 'worker'), JSON.stringify(pairs)]).toString())
+  assert.deepEqual(out.langs, pins.LANGS)
+  for (const [l, v, kl] of out.map) assert.ok(kl, `${v} is said as ${l}`)
+})
+
+test('a Spanish reply and a Hindi sample need only the English install; Russian still needs its own', { skip, timeout: 20000 }, async () => {
+  const { rt, readPlayed } = oneWindow(tmp())
+  try {
+    await until(() => rt.state().worker === 'up', 'up')
+    assert.equal((await rt.say({ id: 'es1', kind: 'reply', tabId: 't1', text: 'Hecho: las pruebas pasan.', lang: 'es', voice: 'em_alex' })).result, 'played')
+    assert.equal((await rt.sample({ lang: 'hi' })).result, 'played')
+    const r = await rt.say({ id: 'ru1', kind: 'reply', tabId: 't1', text: 'Готово.', lang: 'ru', voice: 'xenia' })
+    assert.equal(r.result, 'failed')
+    assert.match(r.reason || r.error || '', /Russian voices are not installed/)
+    const played = readPlayed()
+    assert.ok(played.some((p) => p.id === 'es1' && p.lang === 'es' && p.voice === 'em_alex'))
+    assert.ok(played.some((p) => p.lang === 'hi' && p.voice === 'hf_alpha'))
   } finally {
     rt.close()
   }

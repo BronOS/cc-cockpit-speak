@@ -492,6 +492,55 @@ class Recording(unittest.TestCase):
             self.assertTrue(all(r["seconds"] > 0 and r["peak"] == 0.0 for r in recs))  # the fake voice is silence
 
 
+class Languages(unittest.TestCase):
+    def test_every_language_has_a_sample_and_kokoro_voices_keep_to_their_language(self):
+        self.assertEqual(w.LANGS, ("en", "ru", "es", "fr", "it", "pt-br", "hi"))
+        self.assertEqual(w.kokoro_lang("ef_dora", "es"), "es")
+        self.assertEqual(w.kokoro_lang("ff_siwis", "fr"), "fr-fr")
+        self.assertEqual(w.kokoro_lang("pm_alex", "pt-br"), "pt-br")
+        self.assertEqual(w.kokoro_lang("hm_psi", "hi"), "hi")
+        self.assertEqual(w.kokoro_lang("bm_george", "en"), "en-gb")
+        for voice, lang in (("ef_dora", "en"), ("af_heart", "es"), ("jf_alpha", "en"), ("zm_yunxi", "hi"),
+                            ("xenia", "en"), ("e_dora", "es")):
+            self.assertIsNone(w.kokoro_lang(voice, lang), (voice, lang))
+        base = {"op": "say", "id": "a", "kind": "reply", "text": "Hola.", "speed": 1.0}
+        self.assertIsNone(w.valid_say({**base, "lang": "es", "voice": "em_alex"}))
+        self.assertIsNone(w.valid_say({**base, "lang": "ru", "voice": "xenia"}))
+        self.assertEqual(w.valid_say({**base, "lang": "en", "voice": "em_alex"}), "bad voice")
+        self.assertEqual(w.valid_say({**base, "lang": "de", "voice": "af_heart"}), "bad lang")
+
+    def test_a_piece_past_full_scale_is_scaled_down_and_a_quiet_one_is_kept(self):
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("numpy is in the voice env only")
+        loud = np.array([0.2, -1.17, 0.5], dtype=np.float32)
+        out = w.fit_level(loud)
+        self.assertAlmostEqual(float(abs(out).max()), 0.98, places=5)
+        quiet = np.array([0.2, -0.6], dtype=np.float32)
+        self.assertIs(w.fit_level(quiet), quiet)
+        self.assertEqual(len(w.fit_level(np.array([], dtype=np.float32))), 0)
+
+    def test_hindi_text_splits_at_its_full_stop(self):
+        d = "।"
+        parts = w.pieces(f"पहला वाक्य{d} दूसरा वाक्य{d} तीसरा{d}")
+        self.assertEqual(parts[0], f"पहला वाक्य{d}")
+        self.assertEqual(len(parts), 2)
+
+    def test_a_spanish_sample_is_said_with_its_own_text(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        rec = Recorder()
+        q = w.Queue(w.FakeVoice(0.01, tmp.name, ru=False), w.Player([]), rec.send, rec.broadcast, fake_log=rec.log)
+        t = threading.Thread(target=q.run, daemon=True)
+        t.start()
+        self.addCleanup(lambda: (q.close(), t.join(2)))
+        q.say(say("s", "", kind="sample", tab=None, lang="es", voice="ef_dora"), None)
+        self.assertEqual(rec.result("s"), "played")
+        self.assertEqual(" ".join(p for i, p in rec.played if i == "s"), w.SAMPLE_TEXT["es"])
+        self.assertEqual(rec.full[0]["lang"], "es")
+
+
 class CheckSocket(unittest.TestCase):
     def test_the_install_check_binds_the_real_socket_name_first(self):
         import io
