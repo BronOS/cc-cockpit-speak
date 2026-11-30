@@ -397,10 +397,10 @@ class Process(unittest.TestCase):
         import shutil
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def start(self):
+    def start(self, *extra):
         p = subprocess.Popen([sys.executable, "-I", "-B", str(HERE / "speak_worker.py"), "--run", self.run_dir,
                               "--socket", self.sock, "--models", self.tmp, "--fake-voice", "0.01",
-                              "--fake-log", self.log], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              "--fake-log", self.log, *extra], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE)
         self.procs.append(p)
         return p
@@ -467,6 +467,63 @@ class Process(unittest.TestCase):
         self.client()
         p.stdin.close()
         self.assertEqual(p.wait(DEADLINE), 0)
+
+    def send(self, f, msg):
+        f.write((json.dumps(msg) + "\n").encode())
+        f.flush()
+
+    def test_a_host_that_never_reads_stalls_nobody(self):
+        self.start()
+        stuck, _ = self.client()  # says hello, then never reads a byte
+        stuck.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        _, f = self.client()
+        big = " ".join(["Word."] * 3000)  # each row about 18,000 characters: the list grows past 300 KB
+        for i in range(20):
+            self.send(f, {"op": "say", **say(f"r{i}", f"Reply {i}. {big}", tab=f"t{i}")})
+            self.read_until(f, lambda m: m.get("op") == "playing" and m.get("id") == f"r{i}")
+            self.send(f, {"op": "stop", "id": f"r{i}"})
+            t0 = time.monotonic()
+            done = self.read_until(f, lambda m: m.get("op") == "done" and m.get("id") == f"r{i}")
+            self.assertEqual(done["result"], "stopped")
+            self.assertLess(time.monotonic() - t0, 1.0, f"stop {i} landed late")
+
+    def test_a_host_that_connects_mid_item_gets_the_list_and_the_progress(self):
+        self.start()
+        _, a = self.client()
+        self.send(a, {"op": "say", **say("long", "Start. " + " ".join(f"Sentence {i} here." for i in range(60)))})
+        self.read_until(a, lambda m: m.get("op") == "playing" and m.get("piece", 0) >= 2)
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(DEADLINE)
+        s.connect(self.sock)
+        b = s.makefile("rwb")
+        self.socks += [b, s]
+        self.send(b, {"op": "hello", "protocol": 1})
+        hello = json.loads(b.readline())
+        self.assertEqual((hello["queue"], hello["recording"]), (0, False))
+        self.assertEqual(json.loads(b.readline())["op"], "recent")
+        now = json.loads(b.readline())
+        self.assertEqual((now["op"], now["id"], now["playing"]), ("playing", "long", True))
+        self.assertGreaterEqual(now["piece"], 2)
+
+    def test_recordings_only_while_the_switch_is_there_and_gone_at_stop(self):
+        rec = os.path.join(self.tmp, "rec")
+        switch = os.path.join(self.tmp, "test-mode.json")
+        Path(switch).write_text('{"recorder": true}')
+        os.makedirs(rec)
+        Path(rec, "left-by-a-killed-worker.wav").write_bytes(b"x")
+        p = self.start("--record", rec, "--record-switch", switch)
+        _, f = self.client()
+        self.assertEqual(os.listdir(rec) if os.path.isdir(rec) else [], [])  # cleared at start
+        self.send(f, {"op": "say", **say("a", "One. Two.")})
+        self.assertEqual(self.read_until(f, lambda m: m.get("op") == "done")["result"], "played")
+        self.assertEqual(len(os.listdir(rec)), 2)
+        os.unlink(switch)
+        self.send(f, {"op": "say", **say("b", "Three. Four.")})
+        self.assertEqual(self.read_until(f, lambda m: m.get("op") == "done")["result"], "played")
+        self.assertEqual(len(os.listdir(rec)), 2)  # held silently, nothing more written
+        self.send(f, {"op": "quit"})
+        self.assertEqual(p.wait(DEADLINE), 0)
+        self.assertFalse(os.path.exists(rec))
 
     def test_the_socket_is_private(self):
         self.start()

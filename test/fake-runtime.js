@@ -23,6 +23,8 @@ const READY = Object.freeze({
   supported: true,
   workerPid: 4242,
   queueLength: 0,
+  playing: null,
+  testMode: false,
 })
 
 function createFakeRuntime(initial = {}, { autoFinish = null } = {}) {

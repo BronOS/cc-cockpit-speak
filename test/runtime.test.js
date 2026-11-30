@@ -7,7 +7,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const { tmp, cleanup, sharedStore, makeCtx, until, sleep, PYTHON } = require('./helpers')
-const { createRuntime, sayMessage, testPlayerDir } = require('../lib/runtime')
+const { createRuntime, sayMessage } = require('../lib/runtime')
 const inst = require('../lib/install')
 const pins = require('../lib/pins')
 
@@ -31,7 +31,7 @@ function fakeInstalled(appDataDir, russian = false) {
   return L
 }
 
-function windows(n, { russian = false, workerArgs = [], timings = {}, testPlayer } = {}) {
+function windows(n, { russian = false, workerArgs = [], timings = {} } = {}) {
   const appDataDir = tmp()
   const L = fakeInstalled(appDataDir, russian)
   const store = sharedStore()
@@ -46,7 +46,6 @@ function windows(n, { russian = false, workerArgs = [], timings = {}, testPlayer
       workerArgs: ['--fake-voice', '0.01', '--fake-log', played, ...workerArgs],
       timings: { ...T, ...timings },
       playerExists: () => true,
-      testPlayer,
     })
     out.push({ rt, ctx, events })
   }
@@ -394,6 +393,10 @@ test('no text in speak.log or any file under appDataDir; the list is gone when t
     await until(() => rt.state().worker === 'up', 'up')
     assert.equal((await rt.say(reply('a', `${marker} one. And more.`, 't1', { label: `${marker} label` }))).result, 'played')
     assert.equal((await rt.repeat('a')).result, 'played')
+    // The failure path too: a piece the voice cannot say (its error goes to the worker's own log).
+    const u = await rt.say(reply('u', `${marker} UNSAYABLE.`, 't2'))
+    assert.equal(u.result, 'failed')
+    assert.ok(!JSON.stringify(u).includes('Quokka'), 'the reason names no text')
     const files = []
     const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).forEach((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : e.isFile() && files.push(path.join(d, e.name))))
     walk(appDataDir)
@@ -412,26 +415,123 @@ test('no text in speak.log or any file under appDataDir; the list is gone when t
   }
 })
 
-test('the test player writes each piece as a wav instead of playing it', { skip, timeout: 20000 }, async () => {
-  const rec = tmp()
-  const { w, close } = windows(1, { testPlayer: rec })
+test('test-mode.json: recordings instead of sound, only while the file is there; gone at worker stop and by Remove', { skip, timeout: 30000 }, async () => {
+  const { w, appDataDir, close } = windows(1)
   const rt = w[0].rt
+  const rec = path.join(appDataDir, 'test-recordings')
+  const sw = path.join(appDataDir, 'test-mode.json')
+  const wavs = () => (fs.existsSync(rec) ? fs.readdirSync(rec).filter((f) => f.endsWith('.wav')) : [])
   try {
     await until(() => rt.state().worker === 'up', 'up')
+    assert.equal(rt.state().testMode, false)
+    const first = w[0].ctx.processes.spawned.length
+    fs.writeFileSync(sw, JSON.stringify({ recorder: true }))
+    // The worker in the wrong mode goes; the next one records.
+    await until(() => rt.state().testMode === true && rt.state().worker === 'up' && w[0].ctx.processes.spawned.length > first, 'a recording worker')
     assert.equal((await rt.say(reply('a', 'One. Two.', 't1'))).result, 'played')
-    const wavs = fs.readdirSync(rec).filter((f) => f.endsWith('.wav'))
-    assert.equal(wavs.length, 2)
-    assert.equal(fs.readFileSync(path.join(rec, wavs[0])).subarray(0, 4).toString(), 'RIFF')
+    assert.equal(wavs().length, 2)
+    assert.equal(fs.readFileSync(path.join(rec, wavs()[0])).subarray(0, 4).toString(), 'RIFF')
+    const evs = fs.readFileSync(path.join(appDataDir, 'speak.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+    assert.equal(evs.filter((e) => e.ev === 'recorded' && e.id === 'a').length, 2)
+    // Removed mid-run: nothing more is written, and the worker goes (the next one plays again).
+    const recording = w[0].ctx.processes.spawned.length
+    fs.rmSync(sw)
+    await until(() => rt.state().testMode === false && rt.state().worker === 'up' && w[0].ctx.processes.spawned.length > recording, 'back to playing')
+    assert.deepEqual(wavs(), [], 'the recording worker took its recordings with it')
+    assert.equal((await rt.say(reply('b', 'Three.', 't1'))).result, 'played')
+    assert.deepEqual(wavs(), [])
+    // Remove deletes the recordings and keeps the switch.
+    const playingOne = w[0].ctx.processes.spawned.length
+    fs.writeFileSync(sw, JSON.stringify({ recorder: true }))
+    await until(() => rt.state().testMode === true && rt.state().worker === 'up' && w[0].ctx.processes.spawned.length > playingOne, 'recording again')
+    assert.equal((await rt.say(reply('c', 'Four.', 't1'))).result, 'played')
+    assert.equal(wavs().length, 1)
+    assert.deepEqual(await rt.remove(), { ok: true })
+    assert.ok(!fs.existsSync(rec))
+    assert.ok(fs.existsSync(sw))
   } finally {
     close()
   }
 })
 
-test('the test player is off unless the switch and an absolute folder are both there', () => {
-  assert.equal(testPlayerDir({ env: {} }), null)
-  assert.equal(testPlayerDir({ env: { BRONOS_SPEAK_TEST_PLAYER: '/tmp/rec' } }), null)
-  assert.equal(testPlayerDir({ env: { BRONOS_SPEAK_TEST: 'yes', BRONOS_SPEAK_TEST_PLAYER: '/tmp/rec' } }), null)
-  assert.equal(testPlayerDir({ env: { BRONOS_SPEAK_TEST: '1', BRONOS_SPEAK_TEST_PLAYER: 'rec' } }), null)
-  assert.equal(testPlayerDir({ env: { BRONOS_SPEAK_TEST: '1', BRONOS_SPEAK_TEST_PLAYER: '/tmp/rec' } }), '/tmp/rec')
-  assert.equal(testPlayerDir({ testPlayer: '/tmp/opt', env: {} }), '/tmp/opt')
+test('a window closing takes the recordings of the worker it ran', { skip, timeout: 20000 }, async () => {
+  const { w, appDataDir, close } = windows(1)
+  fs.writeFileSync(path.join(appDataDir, 'test-mode.json'), '{"recorder": true}')
+  const rt = w[0].rt
+  try {
+    await until(() => rt.state().worker === 'up' && rt.state().testMode, 'up, recording')
+    assert.equal((await rt.say(reply('a', 'One.', 't1'))).result, 'played')
+    assert.ok(fs.readdirSync(path.join(appDataDir, 'test-recordings')).length > 0)
+  } finally {
+    close()
+  }
+  assert.ok(!fs.existsSync(path.join(appDataDir, 'test-recordings')))
+})
+
+test('test mode is only a small regular file saying recorder: true', { skip, timeout: 20000 }, async () => {
+  const appDataDir = tmp()
+  const sw = path.join(appDataDir, 'test-mode.json')
+  const cases = [
+    ['{"recorder": "yes"}', false],
+    ['not json', false],
+    ['{"recorder": true}', true],
+    [JSON.stringify({ recorder: true, pad: 'x'.repeat(5000) }), false],
+  ]
+  for (const [body, want] of cases) {
+    fs.writeFileSync(sw, body)
+    const rt = createRuntime(makeCtx({ appDataDir, store: sharedStore() }), {}, { facts: FACTS, python: PYTHON, timings: T, playerExists: () => true })
+    await until(() => rt.state().phase !== undefined && rt.state().testMode === want, `${body.slice(0, 30)} -> ${want}`)
+    rt.close()
+  }
+  fs.rmSync(sw)
+  fs.writeFileSync(path.join(appDataDir, 'real.json'), '{"recorder": true}')
+  fs.symlinkSync(path.join(appDataDir, 'real.json'), sw)
+  const rt = createRuntime(makeCtx({ appDataDir, store: sharedStore() }), {}, { facts: FACTS, python: PYTHON, timings: T, playerExists: () => true })
+  await sleep(250)
+  assert.equal(rt.state().testMode, false, 'a link is not the switch')
+  rt.close()
+})
+
+test('a window that connects mid-item finds it in state().playing; it clears when the item ends', { skip, timeout: 20000 }, async () => {
+  const { w, close } = windows(1)
+  const rt = w[0].rt
+  let late = null
+  try {
+    await until(() => rt.state().worker === 'up', 'up')
+    const a = rt.say(reply('a', long(40), 't1'))
+    await until(() => rt.state().playing && rt.state().playing.piece >= 2, 'playing, piece 2')
+    const ctx2 = makeCtx({ appDataDir: w[0].ctx.appDataDir, store: sharedStore() })
+    late = createRuntime(ctx2, {}, { facts: FACTS, python: PYTHON, timings: T, playerExists: () => true })
+    await until(() => late.state().playing, 'the late window sees it')
+    const p = late.state().playing
+    assert.deepEqual(Object.keys(p).sort(), ['id', 'leftMs', 'piece', 'pieces', 'tabId'])
+    assert.equal(p.id, 'a')
+    assert.equal(p.tabId, 't1')
+    await a
+    await until(() => rt.state().playing === null && late.state().playing === null, 'cleared in both')
+    const ends = w[0].events.playing.filter((e) => e.id === 'a')
+    assert.equal(ends.at(-1).playing, false)
+    assert.deepEqual(Object.keys(ends.find((e) => e.piece)).sort(), ['id', 'leftMs', 'piece', 'pieces', 'playing', 'tabId'])
+  } finally {
+    if (late) late.close()
+    close()
+  }
+})
+
+test('the backoff measures with the injected clock', { skip, timeout: 20000 }, async () => {
+  // A worker "up" for 10 minutes by the clock dies: not an early death, so it starts again at once.
+  let offset = 0
+  const appDataDir = tmp()
+  fakeInstalled(appDataDir)
+  const ctx = makeCtx({ appDataDir, store: sharedStore() })
+  const rt = createRuntime(ctx, {}, { facts: FACTS, python: PYTHON, workerArgs: ['--fake-voice', '0.01'], timings: { ...T, earlyDeath: 30000, backoffMin: 5000 }, playerExists: () => true, now: () => Date.now() + offset })
+  try {
+    await until(() => rt.state().worker === 'up', 'up')
+    offset = 10 * 60000
+    ctx.processes.spawned.find((p) => !p.exited).kill()
+    await until(() => ctx.processes.spawned.length === 2 && rt.state().worker === 'up', 'restarted at once (no 5 s backoff)')
+    assert.equal(rt.state().error, undefined)
+  } finally {
+    rt.close()
+  }
 })

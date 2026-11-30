@@ -13,7 +13,7 @@ test('the fake has the real runtime\'s members and state shape', () => {
   const rt = createRuntime({}, {})
   assert.deepEqual(Object.keys(rt).sort(), Object.keys(real).sort())
   const fields = Object.keys(rt.state()).sort()
-  assert.deepEqual(fields, ['installing', 'phase', 'player', 'queueLength', 'supported', 'voices', 'worker', 'workerPid'])
+  assert.deepEqual(fields, ['installing', 'phase', 'player', 'playing', 'queueLength', 'supported', 'testMode', 'voices', 'worker', 'workerPid'])
   for (const f of fields) assert.ok(f in real.state() || f === 'installing', `the real state has ${f}`)
   assert.equal(fake.runtime, rt)
 })

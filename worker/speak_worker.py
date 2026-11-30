@@ -46,6 +46,8 @@ MAX_LINE = 1024 * 1024  # bytes per message; the host sends at most 64 KiB of te
 MAX_TEXT = 256 * 1024  # characters
 KINDS = ("reply", "inbox", "calendar")
 RECENT_MAX = 20  # the Recent panel's list: in this process's memory only, never on disk or in the log
+RECENT_TEXT = 20000  # characters of each row's text sent to the hosts
+OUT_MAX = 8 * 1024 * 1024  # bytes waiting for one connection: past it, that reader is too slow and is dropped
 MAX_LABEL = 200
 SAMPLE_TEXT = {
     "en": "Hello. This is how I sound when I read Claude's replies to you.",
@@ -192,8 +194,17 @@ class FakeVoice:
 
 # ---------- playing one file ----------
 
+def wav_seconds(path):
+    """The length of a PCM wav (what soundfile and the fake voice write) from its header alone; 0 when unreadable."""
+    try:
+        with wave.open(path, "rb") as w:
+            return w.getnframes() / float(w.getframerate())
+    except (OSError, EOFError, wave.Error, ZeroDivisionError):
+        return 0.0
+
+
 def wav_facts(path):
-    """(seconds, peak 0..1) of a 16-bit PCM wav (what soundfile and the fake voice write); (0, 0) otherwise."""
+    """(seconds, peak 0..1) of a 16-bit PCM wav, for the recorder's log only (it reads every sample)."""
     try:
         with wave.open(path, "rb") as w:
             seconds = w.getnframes() / float(w.getframerate())
@@ -202,18 +213,19 @@ def wav_facts(path):
             samples = array.array("h", w.readframes(w.getnframes()))
         peak = max((abs(s) for s in samples), default=0) / 32768.0
         return seconds, round(peak, 4)
-    except (OSError, EOFError, wave.Error):
+    except (OSError, EOFError, wave.Error, ZeroDivisionError):
         return 0.0, 0.0
 
 
 class Player:
     """The system player (argv from lib/player.js, "{file}" replaced); stop() kills it.
 
-    record: tests against the real app: each piece is copied there as a wav (and its length and peak logged) and
-    waited out for its length instead of played, so the order and the timing stay real and nothing is heard."""
+    record: checks against the real app (test-mode.json): each piece is copied there as a wav (its length and peak
+    logged) and held for its length instead of played, so the order and the timing stay real and nothing is heard.
+    switch: that file; a piece is written only while it is there (else held silently, nothing written)."""
 
-    def __init__(self, argv, record=None, log=None):
-        self.argv, self.record, self.log, self.n = argv, record, log, 0
+    def __init__(self, argv, record=None, log=None, switch=None):
+        self.argv, self.record, self.log, self.switch, self.n = argv, record, log, switch, 0
 
     def play(self, path, cancelled, item=None):
         """Plays path until it ends or cancelled() is true. Returns None, or why it failed."""
@@ -237,6 +249,8 @@ class Player:
 
     def _record(self, path, cancelled, item):
         import shutil
+        if self.switch and not os.path.isfile(self.switch):
+            return self._fake(path, cancelled)  # the switch went: no more audio on disk; the next worker plays again
         self.n += 1
         safe = re.sub(r"[^A-Za-z0-9_.-]", "_", item.id if item else "piece")[:60]
         dest = os.path.join(self.record, f"{int(time.time() * 1000)}-{self.n:04d}-{safe}.wav")
@@ -251,8 +265,7 @@ class Player:
         return self._fake(path, cancelled)
 
     def _fake(self, path, cancelled):
-        seconds, _ = wav_facts(path)
-        end = time.monotonic() + seconds
+        end = time.monotonic() + wav_seconds(path)
         while time.monotonic() < end:
             if cancelled():
                 return None
@@ -292,6 +305,7 @@ class Queue:
         self.log = log or (lambda *a, **k: None)
         self.recent = []  # newest first, at most RECENT_MAX: {id, kind, tabId, label, text, lang, voice, speed, at, result}
         self.queue_len = 0
+        self.now_playing = None  # the last progress message of the item playing
         self.cv = threading.Condition()
         self.waiting = []  # FIFO
         self.current = []  # the items being played: [reply] or [reply, announcement cutting in] or [announcement]
@@ -434,8 +448,15 @@ class Queue:
                 return
 
     def recent_message(self):
+        # The list goes to every host on each change: each row's text is cut for it (a reply is at most 6,000
+        # characters by the host's cap; the worker takes up to MAX_TEXT). Repeat plays this worker's whole copy.
         keep = ("id", "kind", "tabId", "label", "text", "lang", "at", "result")
-        return {"op": "recent", "list": [{k: r[k] for k in keep if r[k] is not None} for r in self.recent]}
+        rows = []
+        for r in self.recent:
+            row = {k: r[k] for k in keep if r[k] is not None}
+            row["text"] = row["text"][:RECENT_TEXT]
+            rows.append(row)
+        return {"op": "recent", "list": rows}
 
     def _recent_changed(self):
         self.broadcast(self.recent_message())
@@ -475,6 +496,8 @@ class Queue:
                 result, reason = item.cancel, item.reason
             self._settle(item, result)
             self._answer(item, result, reason)
+            if self.now_playing and self.now_playing["id"] == item.id:
+                self.now_playing = None
         self.log("stopped" if result == "stopped" else "play-end", item, result=result, reason=reason)
         self.broadcast({"op": "playing", "id": item.id, "tabId": item.tab, "kind": item.kind, "playing": False})
 
@@ -504,12 +527,15 @@ class Queue:
                 if self.fake_log:
                     self.fake_log({"id": item.id, "kind": item.kind, "tabId": item.tab, "piece": parts[i],
                                    "lang": lang, "voice": item.voice, "speed": item.speed})
-                seconds, _ = wav_facts(path)
+                seconds = wav_seconds(path)
                 heard_s, heard_chars = heard_s + seconds, heard_chars + len(parts[i])
                 after = total_chars - sum(len(p) for p in parts[: i + 1])
                 left = seconds + (after * heard_s / heard_chars if heard_chars else 0)
-                self.broadcast({"op": "playing", "id": item.id, "tabId": item.tab, "kind": item.kind,
-                                "playing": True, "piece": i + 1, "pieces": len(parts), "leftMs": int(left * 1000)})
+                now = {"op": "playing", "id": item.id, "tabId": item.tab, "kind": item.kind, "playing": True,
+                       "piece": i + 1, "pieces": len(parts), "leftMs": int(left * 1000)}
+                with self.cv:
+                    self.now_playing = now  # for a host that connects mid-item
+                self.broadcast(now)
                 err = self.player.play(path, cancelled, item)
                 remove(path)
                 if err:
@@ -665,14 +691,40 @@ class Server:
         self.stopping = threading.Event()
 
     def send(self, conn, msg):
+        """Queues msg for conn's own writer thread: never blocks (it is called under the queue's lock, and a host
+        that stops reading must not stall play and Stop for every window). Past OUT_MAX waiting, conn is dropped."""
         if conn is None:
             return
         data = (json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8")
-        try:
+        with conn.wlock:
+            if conn.dead:
+                return
+            if conn.out_bytes + len(data) > OUT_MAX:
+                conn.dead = True
+                conn.out.clear()
+                conn.wcv.notify_all()
+                threading.Thread(target=conn.close, daemon=True).start()
+                return
+            conn.out.append(data)
+            conn.out_bytes += len(data)
+            conn.wcv.notify_all()
+
+    def writer(self, conn):
+        while True:
             with conn.wlock:
+                while not conn.out and not conn.dead:
+                    conn.wcv.wait()
+                if conn.dead:
+                    return
+                data = conn.out.popleft()
+                conn.out_bytes -= len(data)
+            try:
                 conn.write(data)
-        except OSError:
-            conn.close()
+            except OSError:
+                with conn.wlock:
+                    conn.dead = True
+                conn.close()
+                return
 
     def broadcast(self, msg):
         with self.lock:
@@ -685,9 +737,12 @@ class Server:
         if op == "hello":
             conn.hello = True
             self.send(conn, {"op": "hello", "protocol": PROTOCOL, "pid": os.getpid(),
-                             "voices": self.queue.voice.available(), "queue": self.queue.queue_len})
+                             "voices": self.queue.voice.available(), "queue": self.queue.queue_len,
+                             "recording": bool(self.args.record)})
             with self.queue.cv:
                 self.send(conn, self.queue.recent_message())
+                if self.queue.now_playing:
+                    self.send(conn, self.queue.now_playing)
             return
         if not conn.hello:
             return
@@ -722,6 +777,7 @@ class Server:
     def serve_conn(self, conn):
         with self.lock:
             self.conns.add(conn)
+        threading.Thread(target=self.writer, args=(conn,), daemon=True).start()
         buf = b""
         try:
             while not self.stopping.is_set():
@@ -746,12 +802,26 @@ class Server:
         finally:
             with self.lock:
                 self.conns.discard(conn)
+            with conn.wlock:
+                conn.dead = True
+                conn.wcv.notify_all()
             conn.close()
 
 
-class SocketConn:
+class Outbox:
+    """What a connection's writer thread sends, in order."""
+
+    def __init__(self):
+        import collections
+        self.hello, self.wlock, self.dead = False, threading.Lock(), False
+        self.wcv = threading.Condition(self.wlock)
+        self.out, self.out_bytes = collections.deque(), 0
+
+
+class SocketConn(Outbox):
     def __init__(self, sock):
-        self.sock, self.hello, self.wlock = sock, False, threading.Lock()
+        super().__init__()
+        self.sock = sock
 
     def read(self):
         return self.sock.recv(65536)
@@ -766,11 +836,12 @@ class SocketConn:
             pass
 
 
-class PipeConn:
+class PipeConn(Outbox):
     """Windows: a multiprocessing named-pipe connection (message mode); lines are split the same way. Untested."""
 
     def __init__(self, conn):
-        self.conn, self.hello, self.wlock = conn, False, threading.Lock()
+        super().__init__()
+        self.conn = conn
 
     def read(self):
         try:
@@ -862,7 +933,8 @@ def main(argv=None):
     p.add_argument("--check", action="store_true")
     p.add_argument("--lang", default="en")
     p.add_argument("--log")  # speak.log, the event log (never the text)
-    p.add_argument("--record")  # tests against the real app: pieces written there as wav files, never played
+    p.add_argument("--record")  # checks against the real app: pieces written there as wav files, never played
+    p.add_argument("--record-switch")  # the file that turned it on: a piece is written only while it is there
     args = p.parse_args(argv)
     if args.check:
         return check(args)
@@ -891,7 +963,10 @@ def main(argv=None):
         voice = Voices(args.models, args.ru, tmp)
     events = EventLog(args.log)
     # A fake voice never sounds (unit tests); a recorder never sounds either (checks in the real app).
-    player = Player([] if args.fake_voice is not None else json.loads(args.player), record=args.record, log=events)
+    if args.record:
+        clear_dir(args.record)  # a killed worker's recordings
+    player = Player([] if args.fake_voice is not None else json.loads(args.player), record=args.record, log=events,
+                    switch=args.record_switch)
     server = Server(args, lambda send, broadcast: Queue(voice, player, send, broadcast, args.max_age,
                                                         fake_log=fake_log, log=events))
     events("start", pid=os.getpid())
@@ -920,7 +995,15 @@ def main(argv=None):
     close()
     if os.name != "nt":
         remove(args.socket)
+    if args.record:
+        clear_dir(args.record)  # recordings are the text as audio: they go with the worker
+    events("stop", pid=os.getpid())
     return 0
+
+
+def clear_dir(path):
+    import shutil
+    shutil.rmtree(path, ignore_errors=True)
 
 
 if __name__ == "__main__":
