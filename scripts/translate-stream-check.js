@@ -107,7 +107,7 @@ async function main() {
       for (let run = 1; run <= Number(o.runs); run++) {
         const raw = o.raw ? path.join(o.raw, path.basename(file) + '.' + run + '.stream.jsonl') : null
         if (raw) fs.writeFileSync(raw, '')
-        const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+        const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0 }
         const tr = createTranslator({ spawn: spawnWith(raw ? (b) => fs.appendFileSync(raw, b) : null), cwd })
         process.stdout.write(`\n== ${path.basename(file)} run ${run}: ${text.length} chars into ${o.to} (${o.model}/${o.effort}${o.whole ? ', whole' : ''})\n`)
         const t0 = Date.now()
@@ -138,8 +138,8 @@ async function main() {
         process.stdout.write(
           `  ${r.ok ? 'ok' : 'FAILED: ' + r.reason}; first sound ${sec(r.firstMs)}, longest silent gap ${sec(v.gap())}, ` +
             `all handed over ${sec(Date.now() - t0)}, spoken until ${sec(v.spokenUntil())}; ${r.pieces} pieces, ${n} hand-overs, ` +
-            `${all.length} chars${r.capped ? ', capped' : ''}${r.fixes ? `, ${r.fixes} fixed (${r.unfixed} unfixed)` : ''}; tokens in ${usage.input} out ${usage.output} cache read ${usage.cacheRead} ` +
-            `cache write ${usage.cacheWrite}; left: ${latin} Latin words, ${digits} with digits\n`
+            `${all.length} chars${r.capped ? ', capped' : ''}${r.fixes ? `, ${r.fixes} word maps (${r.unfixed} failed)` : ''}; tokens in ${usage.input} out ${usage.output} cache read ${usage.cacheRead} ` +
+            `cache write ${usage.cacheWrite}, $${usage.costUsd.toFixed(4)}; left: ${latin} Latin words, ${digits} with digits\n`
         )
       }
     }

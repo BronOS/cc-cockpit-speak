@@ -237,9 +237,9 @@ test('the stream parser reads a recorded stream-json run: text deltas only, then
   assert.deepEqual(events[0], { start: true })
   const text = events.filter((e) => typeof e.text === 'string').map((e) => e.text).join('')
   assert.equal(text, 'Здравствуйте. Сборка прошла успешно. Запустите тесты ещё раз.')
-  assert.deepEqual(events.at(-1), { result: { error: null, text, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } })
-  const withUsage = { type: 'result', subtype: 'success', is_error: false, result: 'x', usage: { input_tokens: 2, output_tokens: 34, cache_read_input_tokens: 7, cache_creation_input_tokens: 672 } }
-  assert.deepEqual(streamLine(JSON.stringify(withUsage)).result.usage, { input: 2, output: 34, cacheRead: 7, cacheWrite: 672 })
+  assert.deepEqual(events.at(-1), { result: { error: null, text, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0 } } })
+  const withUsage = { type: 'result', subtype: 'success', is_error: false, result: 'x', usage: { input_tokens: 2, output_tokens: 34, cache_read_input_tokens: 7, cache_creation_input_tokens: 672 }, total_cost_usd: 0.0021 }
+  assert.deepEqual(streamLine(JSON.stringify(withUsage)).result.usage, { input: 2, output: 34, cacheRead: 7, cacheWrite: 672, costUsd: 0.0021 })
   assert.equal(streamLine('not json'), null)
   assert.equal(streamLine(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'x.' } } })), null)
   assert.deepEqual(streamLine(JSON.stringify({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'secret' })).result.error, 'error_during_execution')
@@ -557,6 +557,9 @@ test('the word map: words by their core, only listed words in Cyrillic of a sane
   assert.deepEqual([...map.keys()], ['Bluetooth', 'Mac', '82', 'team-lead'])
   assert.equal(map.get('82'), 'восемьдесят два', 'the over-long form for 82 is not taken')
   assert.equal(applyMap(text, map), 'блютус на этом мак, восемьдесят два новых коммита (v0.30.0); тим-лид. мак')
+  // Only Cyrillic letters, spaces, hyphens and apostrophes, at most five words: a note or a sentence is not a word.
+  const strict = parseMap(['Wood\tвуд... (передано как есть)', 'Big\tочень очень очень очень очень длинно', 'O\tо\'кей', 'Z\tзет.', 'D7\tди-семь'].join('\n'), ['Wood', 'Big', 'O', 'Z', 'D7'])
+  assert.deepEqual([...strict], [['O', "о'кей"], ['D7', 'ди-семь']])
   assert.ok(MAP_PROMPTS.ru.startsWith('You help a Russian voice that cannot read Latin letters or digits.'))
   assert.deepEqual(Object.keys(MAP_PROMPTS), ['ru'])
 })
