@@ -168,24 +168,62 @@ test('off, paused or not ready: nothing said and nothing claimed; bad settings a
   bad.emit('inbox', 'new', news('a'))
   bad.emit('inbox', 'new', { key: 5, time: NOW })
   bad.emit('inbox', 'new', null)
+  bad.emit('inbox', 'new', news('huge', { time: 1e300 }))
   await settle()
   assert.deepEqual(bad.texts(), ['Mail from Anna Petrova: Subject a.'], 'a key not claimed before is still said')
   bad.ann.dispose()
 })
 
-test('at most 3 Inbox sentences a minute, the rest folded into one "And N more in the Inbox."', T, async () => {
+const FOLD_AT = MIN + A.FOLD_MS
+
+test('at most 3 Inbox sentences a minute, the rest folded into one "And N more in the Inbox." once the minute is over', T, async () => {
   const w = windowOf(fakeStore())
   for (const id of ['a', 'b', 'c', 'd', 'e']) w.emit('inbox', 'new', news(id))
   await settle()
   assert.equal(w.said.length, 3)
-  w.timers.run(A.FOLD_MS)
-  assert.deepEqual(w.texts().slice(3), ['And 2 more in the Inbox.'])
-  assert.equal(w.said[3].kind, 'inbox')
-  w.clock.t = NOW + MIN
+  w.timers.run(A.TICK_MS)
+  await settle()
+  assert.equal(w.said.length, 3, 'not before the minute is over')
+  w.clock.t = NOW + FOLD_AT
+  w.timers.run(FOLD_AT)
+  await settle()
+  assert.deepEqual(w.said.slice(3), [{ key: `fold:${NOW / MIN}`, kind: 'inbox', text: 'And 2 more in the Inbox.' }])
   w.emit('inbox', 'new', news('f'))
   await settle()
-  assert.equal(w.texts().at(-1), 'Mail from Anna Petrova: Subject f.', 'a minute later there is room again')
+  assert.equal(w.texts().at(-1), 'Mail from Anna Petrova: Subject f.', 'the next minute has room again')
   w.ann.dispose()
+})
+
+test('a trickle within one minute gets one fold with the whole count, not one per straggler', T, async () => {
+  const w = windowOf(fakeStore())
+  for (const [i, id] of ['a', 'b', 'c', 'd', 'e', 'f'].entries()) {
+    w.clock.t = NOW + i * 6000
+    w.emit('inbox', 'new', news(id))
+    await settle()
+  }
+  w.clock.t = NOW + FOLD_AT
+  w.timers.run(FOLD_AT)
+  await settle()
+  assert.deepEqual(w.texts().slice(3), ['And 3 more in the Inbox.'])
+  w.ann.dispose()
+})
+
+test('the cap is app-wide: two windows in one burst say 3 and one fold between them', T, async () => {
+  const store = fakeStore()
+  const w1 = windowOf(store)
+  const w2 = windowOf(store)
+  for (const id of ['a', 'b', 'c']) w1.emit('inbox', 'new', news(id))
+  for (const id of ['d', 'e']) w2.emit('inbox', 'new', news(id))
+  await settle()
+  for (const w of [w1, w2]) {
+    w.clock.t = NOW + FOLD_AT
+    w.timers.run(FOLD_AT)
+  }
+  await settle()
+  const all = [...w1.texts(), ...w2.texts()]
+  assert.equal(all.filter((t) => t.startsWith('Mail')).length, 3)
+  assert.deepEqual(all.filter((t) => t.startsWith('And')), ['And 2 more in the Inbox.'])
+  for (const w of [w1, w2]) w.ann.dispose()
 })
 
 test('a meeting at the lead time: once, with the real time left; never more than 5 minutes after its start', T, async () => {
@@ -283,10 +321,10 @@ test('claims of days before yesterday are deleted; yesterday and today stay', T,
   store.map.set(old, 1)
   store.map.set(yesterday, 1)
   store.map.set('other:key', 1)
-  const w = windowOf(store)
+  const w = windowOf(store, { settings: { calendar: { on: false, lead: 2 } } })
   w.timers.run(0)
   await settle()
-  assert.ok(!store.map.has(old))
+  assert.ok(!store.map.has(old), 'with Calendar off too')
   assert.ok(store.map.has(yesterday))
   assert.ok(store.map.has('other:key'), 'only its own keys')
   w.ann.dispose()
@@ -296,6 +334,7 @@ test('dispose: no timer left, unsubscribed, nothing said after', T, async () => 
   const w = windowOf(fakeStore())
   for (const id of ['a', 'b', 'c', 'd']) w.emit('inbox', 'new', news(id))
   await settle()
+  assert.ok(w.timers.size() >= 2, 'a tick and a fold wait')
   w.ann.dispose()
   assert.equal(w.timers.size(), 0)
   assert.equal(w.listeners.inbox.length + w.listeners.calendar.length, 0)
