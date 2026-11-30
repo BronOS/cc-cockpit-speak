@@ -50,8 +50,8 @@ class Pieces(unittest.TestCase):
                          ["x-slow", "slow", "medium", "medium", "fast", "x-fast"])
 
     def test_british_voices_use_the_british_phonemes(self):
-        self.assertEqual(w.kokoro_lang("bf_emma"), "en-gb")
-        self.assertEqual(w.kokoro_lang("af_heart"), "en-us")
+        self.assertEqual(w.kokoro_lang("bf_emma", "en"), "en-gb")
+        self.assertEqual(w.kokoro_lang("af_heart", "en"), "en-us")
 
 
 class Recorder:
