@@ -152,7 +152,7 @@ test('Spanish picked: the reply is translated into Spanish and said by the Spani
     const say = s.rt.says()[0]
     assert.deepEqual([say.text, say.lang, say.voice], ['RU(Hello there.)', 'es', 'em_alex'])
     const run = s.spawned.find((a) => a.includes('-p'))
-    assert.match(run[run.indexOf('--system-prompt') + 1], /^You translate text into Spanish for a Spanish voice/)
+    assert.match(run[run.indexOf('--system-prompt') + 1], /^You translate a text into Spanish for a Spanish voice/)
   } finally {
     s.done()
   }
