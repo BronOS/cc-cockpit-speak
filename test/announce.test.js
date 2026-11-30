@@ -1,6 +1,7 @@
 'use strict'
 // lib/announce.js: Inbox `new` events and Calendar's upcoming meetings as sentences, the checks before a
-// claim, the claim across windows and restarts, the 3-a-minute cap, the lead time and the old-claim cleanup.
+// claim, the claim across windows and restarts, the 3-a-minute cap, the lead time and the old-claim cleanup;
+// Autopilot's `started` events (said once, with the tab, never folded).
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const A = require('../lib/announce')
@@ -61,7 +62,7 @@ function fakeTimers() {
 
 /** One window: a ctx whose `inbox` and `calendar` handles the test drives. */
 function windowOf(store, o = {}) {
-  const listeners = { inbox: [], calendar: [] }
+  const listeners = { inbox: [], calendar: [], autopilot: [] }
   const cal = { events: o.events || [], fail: null, calls: 0 }
   const handle = (name) => ({
     on(event, fn) {
@@ -83,7 +84,7 @@ function windowOf(store, o = {}) {
     services: { use: (name) => (o.missing === name ? (() => { throw new Error(`no service ${name}`) })() : handle(name)) },
   }
   const clock = { t: o.t ?? NOW }
-  const s = { paused: false, inbox: { on: true, groups: ['now'] }, calendar: { on: true, lead: 2 }, voice: 'af_heart', ...(o.settings || {}) }
+  const s = { paused: false, inbox: { on: true, groups: ['now'] }, calendar: { on: true, lead: 2 }, autopilot: { on: true }, voice: 'af_heart', ...(o.settings || {}) }
   const state = { settings: s, ready: o.ready ?? true }
   const said = []
   const timers = fakeTimers()
@@ -163,7 +164,9 @@ test('off, paused or not ready: nothing said and nothing claimed; bad settings a
   bad.emit('inbox', 'new', news('a'))
   await settle()
   assert.deepEqual(bad.said, [])
-  assert.deepEqual(A.viewOf(undefined), { paused: false, inbox: { on: false, groups: ['now'] }, calendar: { on: false, lead: 2 } })
+  assert.deepEqual(A.viewOf(undefined), { paused: false, inbox: { on: false, groups: ['now'] }, calendar: { on: false, lead: 2 }, autopilot: { on: false } })
+  assert.deepEqual(A.viewOf({ autopilot: 'yes' }).autopilot, { on: false })
+  assert.deepEqual(A.viewOf({ autopilot: { on: true } }).autopilot, { on: true })
   bad.state.settings = { inbox: { on: true, groups: ['now'] } }
   bad.emit('inbox', 'new', news('a'))
   bad.emit('inbox', 'new', { key: 5, time: NOW })
@@ -341,4 +344,89 @@ test('dispose: no timer left, unsubscribed, nothing said after', T, async () => 
   w.emit('inbox', 'new', news('e'))
   await settle()
   assert.equal(w.said.length, 3)
+})
+
+const started = (n, o = {}) => ({ key: `r00000000000${n}`, rule: 'project:deploy-failed', title: 'Deploy failed on www', source: 'bronos.mail', sourceLabel: 'Mail', tabId: `tab-${n}`, mode: 'investigate', time: NOW, ...o })
+
+test('Autopilot: "Autopilot is on it: <title>.", one line, one period', () => {
+  assert.equal(A.autopilotText(started(1)), 'Autopilot is on it: Deploy failed on www.')
+  assert.equal(A.autopilotText(started(1, { title: 'Is the shop down?' })), 'Autopilot is on it: Is the shop down?')
+  assert.equal(A.autopilotText(started(1, { title: 'two\nlines' })), 'Autopilot is on it: two lines.')
+  assert.equal(A.autopilotText(started(1, { title: '' })), 'Autopilot is on it: a new item.')
+  assert.equal(A.autopilotText(started(1, { title: 'x'.repeat(500) })).length, 'Autopilot is on it: '.length + 201)
+})
+
+test('Autopilot: said once across two windows, with its kind, key and tab', T, async () => {
+  const store = fakeStore()
+  const w1 = windowOf(store)
+  const w2 = windowOf(store)
+  w1.emit('autopilot', 'started', started(1))
+  await settle()
+  w2.emit('autopilot', 'started', started(1))
+  w1.emit('autopilot', 'started', started(1))
+  await settle()
+  assert.deepEqual(w1.said, [{ key: 'ap:r000000000001', kind: 'autopilot', text: 'Autopilot is on it: Deploy failed on www.', tabId: 'tab-1' }])
+  assert.deepEqual(w2.said, [])
+  // Another run of the same item is another key: said again.
+  w2.emit('autopilot', 'started', started(2))
+  await settle()
+  assert.deepEqual(w2.said.map((x) => x.tabId), ['tab-2'])
+  // Inbox and meeting sentences carry no tabId.
+  w1.emit('inbox', 'new', news('a'))
+  await settle()
+  assert.equal('tabId' in w1.said[1], false)
+  for (const w of [w1, w2]) w.ann.dispose()
+})
+
+test('Autopilot is never folded: past the Inbox cap it is still said at once, and five in a row are five', T, async () => {
+  const store = fakeStore()
+  const w = windowOf(store)
+  for (const id of ['a', 'b', 'c', 'd', 'e']) w.emit('inbox', 'new', news(id))
+  await settle()
+  assert.equal(w.said.length, 3, 'the Inbox cap holds two back')
+  for (let n = 1; n <= 5; n++) w.emit('autopilot', 'started', started(n))
+  await settle()
+  assert.deepEqual(w.said.slice(3).map((x) => x.tabId), ['tab-1', 'tab-2', 'tab-3', 'tab-4', 'tab-5'])
+  w.ann.dispose()
+})
+
+test('Autopilot off, paused, not ready or a bad event: nothing said and nothing claimed', T, async () => {
+  const store = fakeStore()
+  const keys = () => [...store.map.keys()].filter((k) => !k.includes('cap'))
+  const off = windowOf(store, { settings: { autopilot: { on: false } } })
+  const missing = windowOf(store, { settings: { autopilot: undefined } })
+  const paused = windowOf(store, { settings: { paused: true } })
+  const notReady = windowOf(store, { ready: false })
+  for (const w of [off, missing, paused, notReady]) w.emit('autopilot', 'started', started(1))
+  await settle()
+  for (const w of [off, missing, paused, notReady]) assert.deepEqual(w.said, [])
+  assert.deepEqual(keys(), [], 'a window that would not say it claims nothing')
+  const on = windowOf(store)
+  for (const bad of [null, 'x', started(1, { key: '' }), started(1, { tabId: null }), started(1, { tabId: '' }), started(1, { time: 'soon' }), started(1, { time: 1e300 })]) on.emit('autopilot', 'started', bad)
+  await settle()
+  assert.deepEqual(on.said, [])
+  assert.deepEqual(keys(), [])
+  // The window that can say it still does (nobody burned the key).
+  on.emit('autopilot', 'started', started(1))
+  await settle()
+  assert.equal(on.said.length, 1)
+  for (const w of [off, missing, paused, notReady, on]) w.ann.dispose()
+})
+
+test('no Autopilot service: nothing thrown, the Inbox still said', T, async () => {
+  const store = fakeStore()
+  const w = windowOf(store, { missing: 'autopilot' })
+  assert.equal(w.listeners.autopilot.length, 0)
+  w.emit('inbox', 'new', news('a'))
+  await settle()
+  assert.equal(w.said.length, 1)
+  w.ann.dispose()
+})
+
+test('dispose unsubscribes Autopilot too', T, async () => {
+  const store = fakeStore()
+  const w = windowOf(store)
+  assert.equal(w.listeners.autopilot.length, 1)
+  w.ann.dispose()
+  assert.equal(w.listeners.autopilot.length, 0)
 })
