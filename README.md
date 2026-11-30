@@ -1,9 +1,9 @@
 # Speak (bronos.speak)
 
-A cc-cockpit plugin that reads Claude's replies aloud, and announces new Inbox items and upcoming meetings, with free
-voices that run on your computer: Kokoro (Apache 2.0) for English, Spanish, French, Italian, Portuguese (Brazil) and
-Hindi, and Silero for Russian (CC BY-NC 4.0: personal, non-commercial use only). Optionally, Claude translates what is
-said into one of these languages first, while the text on screen stays as it is.
+A cc-cockpit plugin that reads Claude's replies aloud, and announces new Inbox items, upcoming meetings and the tasks
+Autopilot picks up, with free voices that run on your computer: Kokoro (Apache 2.0) for English, Spanish, French,
+Italian, Portuguese (Brazil) and Hindi, and Silero for Russian (CC BY-NC 4.0: personal, non-commercial use only).
+Optionally, Claude translates what is said into one of these languages first, while the text on screen stays as it is.
 
 ## What it does
 
@@ -19,12 +19,15 @@ said into one of these languages first, while the text on screen stays as it is.
   default) is announced in one sentence, for example "Mail from Anna Petrova: the contract is signed." Items already
   read, done, snoozed or older than 15 minutes are never announced, nor what was there when Inbox started. Each item
   is said once, however many windows are open. At most 3 are said a minute; the rest become one "And N more in the
-  Inbox." when the minute is over.
+  Inbox." when the minute is over, said by one open window. If that window is closed, paused or restarted then, the
+  count is not said; those items were already held back and are not said one by one either.
 - **Upcoming meetings** from Google Calendar, N minutes before they start (2 by default; 0 is at the start): "Standup
   in 2 minutes." Only your own meetings are announced: all-day, declined, focus time, out of office and other people's
   calendars are skipped. This needs the Calendar release that marks meetings; an older one counts every event. If the
   window opens late, the sentence says the real time ("started 3 minutes ago"). A meeting that started more than 5
-  minutes ago is never announced.
+  minutes ago is never announced. Speak reads Calendar's agenda: all of today (up to 100 events) and the first 20 of the
+  next 24 hours, so a busy shared calendar does not hide your meeting. A Calendar that does not answer within 10
+  seconds is asked again 15 seconds later.
 - **Autopilot picking up a task** (needs the Autopilot plugin with its autopilot service): when Autopilot opens a
   Claude tab for an item, "Autopilot is on it: Deploy failed on www." On by default, with its own switch on the
   settings page. Never said for Autopilot's quick actions that open no tab (mark read), nor for an open it was
@@ -70,7 +73,7 @@ All settings are app-wide and live on Speak's settings page:
 - **Voices:** the English voice (Heart by default) and the speed. The Russian voices change speed in five steps only,
   and the nearest step is used. Remove all.
 - **When to speak:** Pause all, which silences everything at once; new Inbox items and their groups; upcoming
-  meetings and how many minutes before.
+  meetings and how many minutes before; Autopilot picking up a task (on by default).
 - **Translation:** off by default. **Translate into** English, Russian, Spanish, French, Italian, Portuguese (Brazil) or
   Hindi, with the model (Haiku, Sonnet, Opus) and the effort you pick. Under it is the voice of the language you
   picked, with Play. The Kokoro languages come with the English install. Russian has its own install (Silero, 1 GB),
