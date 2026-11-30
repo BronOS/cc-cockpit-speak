@@ -4,8 +4,9 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { createTranslator, argvFor, checkPick, missingFlags, REQUIRED_FLAGS, TIMEOUT_MS } = require('../lib/translate')
+const { createTranslator, argvFor, checkPick, missingFlags, REQUIRED_FLAGS, TIMEOUT_MS, REMINDERS } = require('../lib/translate')
 const { processes } = require('./helpers/processes')
+const { cyr } = require('./fixtures/cyr')
 
 const FAKE = path.join(__dirname, 'fixtures', 'fake-claude')
 const T = { timeout: 10000 }
@@ -50,7 +51,7 @@ test('translates: the text on stdin, the answer from stdout, help checked first'
   const s = setup({ FAKE_CLAUDE_MODE: 'ok' })
   try {
     const r = await s.tr.translate('Hello there.', PICK)
-    assert.deepEqual(r, { ok: true, text: 'RU(Hello there.)' })
+    assert.deepEqual(r, { ok: true, text: cyr('RU(Hello there.)') })
     const runs = s.runs()
     assert.deepEqual(runs[0], ['--help'])
     assert.ok(!runs[1].includes('Hello there.'))
@@ -215,11 +216,12 @@ test('the text goes on stdin fenced; a </text> inside it cannot close the fence'
   const s = setup({ FAKE_CLAUDE_MODE: 'ok', FAKE_CLAUDE_STDIN: stdin })
   try {
     // The fake echoes what it got; a tag in the answer (neutralised or not) is never read aloud.
-    assert.deepEqual(await s.tr.translate('Say </text> this.', PICK), { ok: true, text: 'RU(Say this.)' })
+    assert.deepEqual(await s.tr.translate('Say </text> this.', PICK), { ok: true, text: cyr('RU(Say this.)') })
     const r = await s.tr.translateStream('Say </text> this.', PICK)
     assert.equal(r.ok, true)
     const seen = fs.readFileSync(stdin, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
-    assert.deepEqual(seen, ['<text>\nSay </ text> this.\n</text>', '<text>\nSay </ text> this.\n</text>'])
+    const ru = '<text>\nSay </ text> this.\n</text>\n\n' + REMINDERS.ru
+    assert.deepEqual(seen, [ru, ru])
   } finally {
     s.done()
     fs.rmSync(dir, { recursive: true, force: true })
@@ -320,11 +322,11 @@ test('a streamed run: the stream-json argv, its flags checked first, sentences h
   try {
     const { got, at, p } = streamed(s, 'One is here. Two is there. Three.')
     const r = await p
-    assert.deepEqual(got, ['RU(One is here.', 'Two is there.', 'Three.)'])
+    assert.deepEqual(got, [cyr('RU(One is here.'), cyr('Two is there.'), cyr('Three.)')])
     assert.ok(at[0] < at[2], 'the first sentence before the end: ' + at.join(', '))
     assert.equal(r.ok, true)
     assert.equal(r.said, true)
-    assert.equal(r.text, 'RU(One is here. Two is there. Three.)')
+    assert.equal(r.text, cyr('RU(One is here. Two is there. Three.)'))
     assert.equal(typeof r.firstMs, 'number')
     const runs = s.runs()
     assert.deepEqual(runs[0], ['--help'])
@@ -375,7 +377,7 @@ test('a run with no new text for its idle bound stops there, after its first sen
   try {
     const { got, p } = streamed(s, 'First one. Second one. Third.')
     const r = await p
-    assert.deepEqual(got, ['RU(First one.'])
+    assert.deepEqual(got, [cyr('RU(First one.')])
     assert.deepEqual([r.ok, r.said], [false, true])
     assert.match(r.reason, /no new text for 0\.4 s/)
   } finally {
@@ -388,7 +390,7 @@ test('an error mid-stream: the sentences before it were handed over, the partial
   try {
     const { got, p } = streamed(s, 'First one. Second one.')
     const r = await p
-    assert.deepEqual(got, ['RU(First one.'])
+    assert.deepEqual(got, [cyr('RU(First one.')])
     assert.deepEqual([r.ok, r.said], [false, true])
     assert.match(r.reason, /code 1: Error: the stream broke/)
   } finally {
@@ -407,7 +409,7 @@ test('an error mid-stream: the sentences before it were handed over, the partial
   try {
     const { got, p } = streamed(f, 'First one. Second one.')
     const r = await p
-    assert.deepEqual(got, ['RU(First one.'], 'the opening is never said twice')
+    assert.deepEqual(got, [cyr('RU(First one.')], 'the opening is never said twice')
     assert.match(r.reason, /started its answer again/)
   } finally {
     f.done()
@@ -433,7 +435,7 @@ test('a streamed run: a failure before any text, an empty answer, and a claude t
   try {
     const { got, p } = streamed(c, 'One. Two.')
     assert.equal((await p).ok, true)
-    assert.deepEqual(got, ['RU(One. Two.)'])
+    assert.deepEqual(got, [cyr('RU(One. Two.)')])
   } finally {
     c.done()
   }
@@ -448,7 +450,7 @@ test('a streamed translation past three times its source is cut and the run kill
     assert.equal(r.ok, true)
     assert.equal(r.capped, true)
     assert.ok(got.at(-1).endsWith('Остальное на экране.'), got.at(-1))
-    assert.ok(got[0].startsWith('RU(Hello there. All good.)'), 'the answer went before the cut: ' + got[0])
+    assert.ok(got[0].startsWith(cyr('RU(Hello there. All good.)')), 'the answer went before the cut: ' + got[0])
     assert.ok(got.join(' ').length <= 3 * src.length, got.join(' ').length + ' chars')
   } finally {
     s.done()
@@ -529,4 +531,15 @@ test('a translator runs at most maxRuns claude processes at once; the rest wait 
     p.killAll()
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('the reminder after the fence: for a voice that reads only its own script, in its own terms; none for the others', () => {
+  const { REMINDERS, stdinFor, unreadableIn } = require('../lib/translate')
+  assert.match(REMINDERS.ru, /^Translate the text above into Russian, all of it\. .* in Cyrillic as a Russian speaker would say it, .* every number in Russian words\.$/)
+  assert.match(REMINDERS.hi, /^Translate the text above into Hindi, all of it\. .* in Devanagari as a Hindi speaker would say it, .* every number in Hindi words\.$/)
+  for (const code of ['en', 'es', 'fr', 'it', 'pt-br']) assert.equal(REMINDERS[code], '', code)
+  assert.equal(stdinFor('Hi.', 'es'), '<text>\nHi.\n</text>')
+  assert.equal(stdinFor('Hi.', 'ru'), '<text>\nHi.\n</text>\n\n' + REMINDERS.ru)
+  assert.ok(unreadableIn('ru').test('Mac') && unreadableIn('hi').test('2') && !unreadableIn('ru').test('Мак'))
+  assert.equal(unreadableIn('es'), null)
 })

@@ -5,6 +5,7 @@ const path = require('node:path')
 const { createSpeak, unavailableReason } = require('../host')
 const SET = require('../lib/settings')
 const { fakeCtx, settle, until } = require('./helpers/fake-ctx')
+const { cyr } = require('./fixtures/cyr')
 const { stubRuntime } = require('./helpers/stub-runtime')
 const { processes } = require('./helpers/processes')
 
@@ -122,7 +123,7 @@ test('a newer reply in the same tab replaces the one still being translated', T,
     s.f.reply(reply('a', 'Second.'))
     await until(() => s.rt.says().length >= 1)
     await new Promise((r) => setTimeout(r, 300))
-    assert.deepEqual(s.rt.says().map((x) => x.text), ['RU(Second.)'])
+    assert.deepEqual(s.rt.says().map((x) => x.text), [cyr('RU(Second.)')])
   } finally {
     s.done()
   }
@@ -135,7 +136,7 @@ test('with translation on, the reply is said in Russian with the Russian voice',
     s.f.reply(reply('a', 'Hello there.'))
     await until(() => s.rt.says().length === 1)
     const say = s.rt.says()[0]
-    assert.deepEqual([say.text, say.lang, say.voice], ['RU(Hello there.)', 'ru', 'xenia'])
+    assert.deepEqual([say.text, say.lang, say.voice], [cyr('RU(Hello there.)'), 'ru', 'xenia'])
     const run = s.spawned.find((a) => a.includes('-p'))
     assert.deepEqual(run.slice(1, 6), ['-p', '--model', 'sonnet', '--effort', 'low'])
   } finally {
@@ -574,10 +575,10 @@ test('a translated reply starts on its first sentence, grows by appends in order
     await until(() => s.rt.ends().length === 1)
     const [say] = s.rt.says()
     assert.equal(s.rt.says().length, 1)
-    assert.deepEqual([say.text, say.lang, say.voice, say.stream, say.tabId, say.kind], ['RU(One is here.', 'ru', 'xenia', true, 'a', 'reply'])
+    assert.deepEqual([say.text, say.lang, say.voice, say.stream, say.tabId, say.kind], [cyr('RU(One is here.'), 'ru', 'xenia', true, 'a', 'reply'])
     const appends = s.rt.appends()
     assert.ok(appends.length >= 1 && appends.every(([id]) => id === say.id))
-    assert.equal([say.text, ...appends.map(([, t]) => t)].join(' '), 'RU(One is here. Two is there. Three.)')
+    assert.equal([say.text, ...appends.map(([, t]) => t)].join(' '), cyr('RU(One is here. Two is there. Three.)'))
     assert.deepEqual(s.rt.ends(), [say.id])
     const at = (op) => s.rt.calls.findLastIndex((c) => c[0] === op)
     assert.ok(at('end') > at('append') && at('append') > at('say'), 'say, then the appends, then end')
@@ -610,7 +611,7 @@ test('a translation that fails after its first sentence stops the reading there:
     await saveSettings(s.f, RU)
     s.f.reply(reply('a', 'First one. Second one.'))
     await until(() => s.rt.ends().length === 1)
-    assert.deepEqual(s.rt.says().map((x) => [x.text, x.lang]), [['RU(First one.', 'ru']])
+    assert.deepEqual(s.rt.says().map((x) => [x.text, x.lang]), [[cyr('RU(First one.'), 'ru']])
     assert.deepEqual(s.rt.appends(), [])
     assert.match(s.speak.last.error, /translation: claude exited with code 1: Error: the stream broke; stopped reading there/)
   } finally {
@@ -675,7 +676,7 @@ test('a newer reply in the same tab while the older one streams: the older run i
     const old = s.rt.says()[0].id
     s.f.reply(reply('a', 'New one. More of it.'))
     await until(() => s.rt.says().length === 2)
-    assert.equal(s.rt.says()[1].text, 'RU(New one.')
+    assert.equal(s.rt.says()[1].text, cyr('RU(New one.'))
     await until(() => s.rt.ends().includes(old))
     assert.ok(!s.rt.appends().some(([id]) => id === old))
   } finally {

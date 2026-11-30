@@ -3,7 +3,9 @@
 // A fake claude for the translation tests, shaped after the real one (2.1.332): --help prints the flag list
 // ("-p, --print", "--model <model>", ...), and -p reads the text on stdin and prints the answer on stdout.
 // The text comes fenced (<text>\n...\n</text>); the answer is "RU(" + the text inside + ")", or "UNFENCED(" + stdin + ")"
-// when the fence is missing, so a test sees at once that it went.
+// when the fence is missing, so a test sees at once that it went. After the fence may come a reminder (a target whose
+// voice reads only its own script): then the answer is in that script, cyr() of test/fixtures/cyr.js ("РУ(" + the text
+// mapped letter by letter, digits and {braced} words left, as a reminder leaves some).
 // --output-format text prints the answer; --output-format stream-json prints the lines the real one prints with
 // --verbose --include-partial-messages: an init line, a message_start, a thinking block (never said), the answer as
 // text_delta events of FAKE_CLAUDE_CHUNK characters (default 5) FAKE_CLAUDE_DELTA_MS apart (default 2), the assistant
@@ -22,6 +24,7 @@
 // FAKE_CLAUDE_HELP_DROP: a flag to leave out of --help. FAKE_CLAUDE_ARGV: a file each run appends its argv to (JSON, one
 // line). FAKE_CLAUDE_STDIN: a file each run appends its stdin to (JSON string, one line).
 const fs = require('node:fs')
+const { cyr } = require('./cyr')
 const argv = process.argv.slice(2)
 if (process.env.FAKE_CLAUDE_ARGV) fs.appendFileSync(process.env.FAKE_CLAUDE_ARGV, JSON.stringify(argv) + '\n')
 if (argv[0] === '--help') {
@@ -40,10 +43,12 @@ let input = ''
 process.stdin.on('data', (d) => (input += d))
 process.stdin.on('end', () => {
   if (process.env.FAKE_CLAUDE_STDIN) fs.appendFileSync(process.env.FAKE_CLAUDE_STDIN, JSON.stringify(input) + '\n')
-  const m = /^<text>\n([\s\S]*)\n<\/text>$/.exec(input)
+  const m = /^<text>\n([\s\S]*)\n<\/text>(?:\n\n([\s\S]*))?$/.exec(input)
+  const tail = m ? m[2] || '' : ''
   let answer = m ? 'RU(' + m[1] + ')' : 'UNFENCED(' + input + ')'
   if (mode === 'long') answer += ' ' + 'Bla bla bla. '.repeat(200)
-  if (format === 'stream-json') return void streamJson(answer)
+  if (tail.startsWith('Translate the text above')) answer = cyr(answer)
+  if (format === 'stream-json') return void streamJson(answer, m ? m[1] : input)
   if (mode === 'hang') return void setTimeout(() => process.exit(0), 31000)
   if (mode === 'fail') {
     process.stderr.write('Error: something broke\n')
@@ -71,7 +76,7 @@ async function deltas(text) {
   }
 }
 
-async function streamJson(answer) {
+async function streamJson(answer, source) {
   out({ type: 'system', subtype: 'init', cwd: process.cwd(), session_id: 'fake', tools: [], mcp_servers: [], model: 'fake' })
   if (mode === 'fail') {
     process.stderr.write('Error: something broke\n')
@@ -79,7 +84,7 @@ async function streamJson(answer) {
   }
   event({ type: 'message_start', message: { id: 'msg_fake', type: 'message', role: 'assistant', content: [] } })
   if (mode === 'hang') return void setTimeout(() => process.exit(0), 31000)
-  const on = (name) => process.env[name] && answer.includes(process.env[name])
+  const on = (name) => process.env[name] && source.includes(process.env[name])
   if (on('FAKE_CLAUDE_HANG_ON')) return void setTimeout(() => process.exit(0), 31000)
   if (on('FAKE_CLAUDE_FAIL_ON')) {
     const once = process.env.FAKE_CLAUDE_FAIL_ONCE

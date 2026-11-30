@@ -9,10 +9,13 @@ const { splitReply, FIRST_MIN, FIRST_MAX, PIECE_MAX } = require('../lib/split')
 const { translateReply } = require('../lib/pieces')
 const { createTranslator } = require('../lib/translate')
 const { processes } = require('./helpers/processes')
+const { cyr } = require('./fixtures/cyr')
 
 const FAKE = path.join(__dirname, 'fixtures', 'fake-claude')
 const T = { timeout: 15000 }
-const PICK = { to: 'ru', model: 'haiku', effort: 'default' }
+// The mechanics on a Latin-script target (no reminder, no rewrite); the rewrite cases below pick Russian.
+const PICK = { to: 'es', model: 'haiku', effort: 'default' }
+const RU = { to: 'ru', model: 'haiku', effort: 'default' }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 /** A paragraph of about len characters, its first sentence naming it ("Para 3 starts."). */
@@ -199,7 +202,7 @@ test('the 3x cap applies per piece, and a capped piece ends the reply with the r
     const r = await job.done
     assert.equal(r.ok, true)
     assert.equal(r.capped, true)
-    assert.ok(got.at(-1).endsWith('Остальное на экране.'))
+    assert.ok(got.at(-1).endsWith('El resto está en la pantalla.'))
     assert.deepEqual(order(got), [0])
     assert.ok(got.join(' ').length <= 3 * para(0).length)
   } finally {
@@ -263,6 +266,135 @@ test('a piece with no text for its idle bound fails, from its own start (and is 
     assert.match(r.reason, /^piece 3 of 4 failed twice: no new text for 0\.4 s/)
     assert.deepEqual(order(got), [0, 1])
     assert.equal(s.runs().filter((x) => x.argv).length, 5, 'the hanging piece ran twice')
+  } finally {
+    s.done()
+  }
+})
+
+// ---- a voice that reads only its own script: the reminder and the fix step ----
+
+const LATIN = /[A-Za-z0-9]/
+const stdins = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [])
+/** A fix step for the tests: records what it got, answers each kept text with its Latin turned Cyrillic. */
+function fixer(how = 'ok') {
+  const calls = []
+  const fix = async (text, o) => {
+    calls.push({ text, signal: o.signal })
+    if (how === 'throw') throw new Error('broke')
+    if (how === 'fail') return { ok: false, reason: 'no' }
+    if (how === 'empty') return { ok: true, text: ' ' }
+    if (how === 'hang') return new Promise((r) => o.signal.addEventListener('abort', () => r({ ok: false, reason: 'cancelled' })))
+    await sleep(50)
+    return { ok: true, text: cyr(text.replace(/\{|\}/g, '')).replace(/[0-9]/g, 'цифра'), usage: { input: 1, output: 1, cacheRead: 1, cacheWrite: 0 } }
+  }
+  return { fix, calls }
+}
+
+test('Russian: the reminder follows the fence on stdin; a Latin-script target gets none', T, async () => {
+  const file = path.join(os.tmpdir(), 'speak-stdin-' + process.pid + '-' + Date.now())
+  const s = setup({ FAKE_CLAUDE_STDIN: file })
+  try {
+    await s.run('Alpha one.', RU).job.done
+    await s.run('Alpha one.', PICK).job.done
+    const [ru, es] = stdins(file)
+    assert.match(ru, /^<text>\nAlpha one\.\n<\/text>\n\nTranslate the text above into Russian, all of it\. Your answer must contain no Latin letter and no digit at all: /)
+    assert.equal(es, '<text>\nAlpha one.\n</text>')
+  } finally {
+    s.done()
+    fs.rmSync(file, { force: true })
+  }
+})
+
+test('Russian with a fix step: a sentence with Latin left is kept back, fixed once the piece ended, then handed over', T, async () => {
+  const s = setup()
+  const f = fixer()
+  try {
+    const { got, job } = s.run('Alpha one. Beta {Mac} two. Gamma three.', { ...RU, fix: f.fix })
+    const r = await job.done
+    assert.equal(r.ok, true, r.reason)
+    assert.deepEqual(got, ['РУ(Алпха оне.', 'Бета Мац тво. Гамма тхрее.)'])
+    assert.deepEqual(f.calls.map((c) => c.text), ['Бета Mac тво. Гамма тхрее.)'])
+    assert.deepEqual([r.fixes, r.unfixed], [1, 0])
+    assert.equal(r.usage.input, 2 + 1)
+  } finally {
+    s.done()
+  }
+})
+
+test('Russian with a fix step: a digit is kept back too; only the piece with one is fixed, all in source order', T, async () => {
+  const s = setup()
+  const f = fixer()
+  try {
+    const src = [para(0, 200).replace(/[0-9]/g, ''), 'Para one starts. Run 2 tests now.', 'Para three starts.'].join('\n')
+    const { got, job } = s.run(src, { ...RU, fix: f.fix })
+    assert.equal(job.pieces, 2)
+    const r = await job.done
+    assert.equal(r.ok, true, r.reason)
+    assert.equal(f.calls.length, 1)
+    assert.ok(!got.some((t) => LATIN.test(t)), got.join(' | '))
+    const all = got.join(' ')
+    assert.ok(all.indexOf('Пара  стартс.') < all.indexOf('Рун цифра') && all.indexOf('Рун цифра') < all.indexOf('Пара тхрее стартс.'), all)
+  } finally {
+    s.done()
+  }
+})
+
+for (const how of ['fail', 'throw', 'empty']) {
+  test(`a fix step that ${how === 'empty' ? 'answers nothing' : how + 's'} hands over the kept text unfixed`, T, async () => {
+    const s = setup()
+    const f = fixer(how)
+    try {
+      const { got, job } = s.run('Alpha one. Beta {Mac} two.', { ...RU, fix: f.fix })
+      const r = await job.done
+      assert.equal(r.ok, true, r.reason)
+      assert.deepEqual(got, ['РУ(Алпха оне.', 'Бета Mac тво.)'])
+      assert.deepEqual([r.fixes, r.unfixed], [1, 1])
+    } finally {
+      s.done()
+    }
+  })
+}
+
+test('a Latin-script target never runs the fix step', T, async () => {
+  const s = setup()
+  const f = fixer()
+  try {
+    const { got, job } = s.run('Alpha one. Beta {Mac} 2 two.', { ...PICK, fix: f.fix })
+    const r = await job.done
+    assert.equal(r.ok, true)
+    assert.deepEqual([r.fixes, f.calls.length], [0, 0])
+    assert.deepEqual(got, ['RU(Alpha one.', 'Beta {Mac} 2 two.)'])
+  } finally {
+    s.done()
+  }
+})
+
+test('without a fix step every sentence goes over as it comes, Latin or not', T, async () => {
+  const s = setup()
+  try {
+    const { got, job } = s.run('Alpha one. Beta {Mac} two.', RU)
+    const r = await job.done
+    assert.deepEqual([r.ok, r.fixes], [true, 0])
+    assert.deepEqual(got, ['РУ(Алпха оне.', 'Бета Mac тво.)'])
+  } finally {
+    s.done()
+  }
+})
+
+test('a stop while the fix step runs aborts it, and nothing more is handed over', T, async () => {
+  const s = setup()
+  const f = fixer('hang')
+  try {
+    const ac = new AbortController()
+    const { got, job } = s.run('Alpha one. Beta {Mac} two.', { ...RU, fix: f.fix, signal: ac.signal })
+    while (!f.calls.length) await sleep(10)
+    assert.equal(f.calls[0].signal.aborted, false)
+    ac.abort()
+    const r = await job.done
+    assert.deepEqual([r.ok, r.reason], [false, 'cancelled'])
+    assert.equal(f.calls[0].signal.aborted, true)
+    await sleep(100)
+    assert.deepEqual(got, ['РУ(Алпха оне.'])
   } finally {
     s.done()
   }
