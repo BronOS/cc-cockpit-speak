@@ -500,6 +500,30 @@ test('a fix step\'s text is held to the piece\'s cap too: past it, cut at a sent
   }
 })
 
+test('the cap after the fix step holds exactly, the rest-on-screen sentence included, also with the piece near its cap', async () => {
+  const { REST } = require('../lib/translate')
+  // A translator stub: the run gives 881 readable characters, then a sentence with a Latin word (kept for the fix).
+  for (const said of [881, 600]) {
+    const stub = {
+      firstSentenceMs: 1000,
+      checkStream: async () => null,
+      translateStream: async (text, o) => {
+        o.onText('Б'.repeat(said - 1) + '.')
+        o.onText('Это {Mac} здесь.')
+        return { ok: true, said: true, usage: null }
+      },
+    }
+    const got = []
+    const f = fixer('grow')
+    const job = translateReply(stub, 'Short source.', { ...RU, fix: f.fix, onText: (t) => got.push(t), split: byLine })
+    const r = await job.done
+    assert.deepEqual([r.ok, r.capped], [true, true], r.reason)
+    const all = got.join(' ')
+    assert.ok(all.length <= 3 * 300, said + ': ' + all.length)
+    if (said === 600) assert.ok(all.endsWith(REST.ru), 'room for it: the notice ends the reply')
+  }
+})
+
 test('a Latin-script target never runs the fix step', T, async () => {
   const s = setup()
   const f = fixer()
