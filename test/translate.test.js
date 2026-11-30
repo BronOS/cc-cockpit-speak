@@ -441,6 +441,28 @@ test('a streamed run: a failure before any text, an empty answer, and a claude t
   }
 })
 
+test('a stream that ends with no result line fails; a result with more than the deltas gave says its tail', T, async () => {
+  const a = setup({ FAKE_CLAUDE_MODE: 'no-result' })
+  try {
+    const { got, p } = streamed(a, 'One is here. Two is here.')
+    const r = await p
+    assert.deepEqual([r.ok, r.said], [false, true])
+    assert.equal(r.reason, 'claude ended without a result')
+    assert.deepEqual(got, [cyr('RU(One is here.')], 'the partial sentence after it is not said')
+  } finally {
+    a.done()
+  }
+  const b = setup({ FAKE_CLAUDE_MODE: 'short-deltas' })
+  try {
+    const { got, p } = streamed(b, 'One is here. Two is here.')
+    const r = await p
+    assert.equal(r.ok, true, r.reason)
+    assert.equal(got.join(' '), cyr('RU(One is here. Two is here.)'))
+  } finally {
+    b.done()
+  }
+})
+
 test('a streamed translation past three times its source is cut and the run killed', T, async () => {
   const s = setup({ FAKE_CLAUDE_MODE: 'long', FAKE_CLAUDE_CHUNK: '40', FAKE_CLAUDE_DELTA_MS: '1' })
   try {
