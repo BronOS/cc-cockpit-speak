@@ -195,6 +195,18 @@ for the same reply as one call.
   listen with Play before you pick one.
 - **Proxies.** The install's downloads ignore an HTTPS proxy.
 - **Windows (untested).** A sentence already handed to the player may finish after its window closes.
+- **Stop and Pause all in another window.** A translation already running in another window stops at its next
+  hand-over to the voice, not at once (nothing new starts there, and nothing more of it is said).
+- **A newer reply that says nothing.** A newer reply from the tab that cleans to nothing (only code, say) lets the
+  older one finish, as in 0.1.1.
+- **Announcements while a translated reply waits.** Each announcement that cuts in restarts the waiting reply's
+  one-minute bound, so a run of them can keep a reply whose translation hung open longer.
+- **Closing a window that does not run the voice.** If its connection to the voice process is backed up, its stop
+  can be lost, and its reply then plays what it has.
+- **Word map details.** "1,000" is read as two numbers and "C++" leaves its "++"; a word that comes several times
+  gets one spoken form, in one grammatical case.
+- **Headings and retries.** A translated heading with no full stop runs into the next sentence with no pause. A part
+  of a long reply that failed slowly is retried, but the retry rarely comes in time to save the reply.
 
 ## Licences
 
