@@ -188,7 +188,7 @@ test('a later piece that fails twice ends the reply there, after the pieces befo
     const { got, job } = s.run(reply(4))
     const r = await job.done
     assert.deepEqual([r.ok, r.said], [false, true])
-    assert.match(r.reason, /^piece 3 of 4 failed twice: claude exited with code 1/)
+    assert.match(r.reason, /^piece 3 of 4: failed twice: claude exited with code 1/)
     assert.deepEqual(order(got), [0, 1])
   } finally {
     s.done()
@@ -263,7 +263,7 @@ test('a piece with no text for its idle bound fails, from its own start (and is 
     const { got, job } = s.run(reply(4))
     const r = await job.done
     assert.equal(r.ok, false)
-    assert.match(r.reason, /^piece 3 of 4 failed twice: no new text for 0\.4 s/)
+    assert.match(r.reason, /^piece 3 of 4: failed twice: no new text for 0\.4 s/)
     assert.deepEqual(order(got), [0, 1])
     assert.equal(s.runs().filter((x) => x.argv).length, 5, 'the hanging piece ran twice')
   } finally {

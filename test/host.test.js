@@ -15,21 +15,28 @@ const VOICES = { en: [{ id: 'af_heart', label: 'Heart (US, female)' }, { id: 'bm
 const waiting = (tabId, on = true) => ({ tabId, status: 'waiting', toggles: on ? ['speak'] : [] })
 const working = (tabId, on = true) => ({ tabId, status: 'working', toggles: on ? ['speak'] : [] })
 
-function setup({ runtime = {}, ctx: ctxOpts = {}, env, translatorOptions, createAnnouncer, sessions } = {}) {
+function setup({ runtime = {}, ctx: ctxOpts = {}, env, translatorOptions, pieceOptions, createAnnouncer, sessions } = {}) {
   const f = fakeCtx({ sessions: sessions || [waiting('a'), waiting('b')], ...ctxOpts })
   const rt = stubRuntime(runtime)
   const procs = processes({ FAKE_CLAUDE_MODE: 'ok', ...(env || {}) })
   const spawned = []
-  const spawn = (argv, o) => (spawned.push(argv), procs.spawn(argv, o))
+  const children = [] // { argv, pid } of every process, for the kill checks
+  const spawn = (argv, o) => {
+    spawned.push(argv)
+    const c = procs.spawn(argv, o)
+    children.push({ argv, pid: c.pid })
+    return c
+  }
   const speak = createSpeak(f.ctx, {
     createRuntime: rt.createRuntime,
     createAnnouncer: createAnnouncer || (() => ({ dispose() {} })),
     voices: VOICES,
     spawn,
     translatorOptions: { bin: FAKE, ...(translatorOptions || {}) },
+    ...(pieceOptions ? { pieceOptions } : {}),
   })
   const done = () => (speak.dispose(), procs.killAll())
-  return { f, rt, speak, spawned, done }
+  return { f, rt, speak, spawned, children, done }
 }
 
 const reply = (tabId, text, extra = {}) => ({ tabId, sessionId: 's-' + tabId, toggle: 'speak', text, truncated: false, ...extra })
@@ -679,6 +686,133 @@ test('a newer reply in the same tab while the older one streams: the older run i
     assert.equal(s.rt.says()[1].text, cyr('RU(New one.'))
     await until(() => s.rt.ends().includes(old))
     assert.ok(!s.rt.appends().some(([id]) => id === old))
+  } finally {
+    s.done()
+  }
+})
+
+// ---- a reply in pieces ----
+
+/** A long reply: n paragraphs of about 300 characters, the first sentence of each naming it ("Para 3 starts."). */
+const para = (i, len = 300) => {
+  let t = `Para ${i} starts.`
+  for (let k = 0; t.length < len - 30; k++) t += ` Filler goes on and on.`
+  return t
+}
+const longReply = (n) => Array.from({ length: n }, (_, i) => para(i)).join('\n\n')
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+const runs = (s) => s.children.filter((c) => c.argv.includes('-p'))
+
+test('a long reply in Russian: translated in pieces with one --help check, said in source order as one item', T, async () => {
+  const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_SLOW_ON: 'Para 1 starts', FAKE_CLAUDE_SLOW_MS: '400' } })
+  try {
+    await saveSettings(s.f, RU)
+    s.f.reply(reply('a', longReply(5)))
+    await until(() => s.rt.ends().length === 1)
+    const say = s.rt.says()[0]
+    assert.deepEqual([s.rt.says().length, say.stream, say.lang], [1, true, 'ru'])
+    const all = [say.text, ...s.rt.appends().map(([, t]) => t)].join(' ')
+    const order = [...all.matchAll(/Пара (\d) стартс\./g)].map((m) => Number(m[1]))
+    assert.deepEqual(order, [0, 1, 2, 3, 4])
+    assert.equal(s.spawned.filter((a) => a[1] === '--help').length, 1)
+    assert.equal(runs(s).length, 5) // 5 paragraphs of about 300 characters: one piece each (two would pass 500)
+    const lines = s.f.logs.map(([, m]) => m).filter((l) => /translation #\d+ end/.test(l))
+    assert.match(lines.at(-1), /^speak: translation #\d+ end: ok, \d+ ms, 5 pieces, first sentence \d+ ms$/)
+    assert.equal(s.speak.last.error, null)
+  } finally {
+    s.done()
+  }
+})
+
+test('the translation cap is host-wide: two tabs with long replies never run more than four claude at once', T, async () => {
+  const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_SLOW_ON: 'Para', FAKE_CLAUDE_SLOW_MS: '300' } })
+  try {
+    await saveSettings(s.f, RU)
+    s.f.reply(reply('a', longReply(12)))
+    s.f.reply(reply('b', longReply(12)))
+    let most = 0
+    const t = setInterval(() => (most = Math.max(most, runs(s).filter((c) => alive(c.pid)).length)), 15)
+    await until(() => s.rt.ends().length === 2, 8000)
+    clearInterval(t)
+    assert.ok(most >= 3 && most <= 4, 'live at most: ' + most)
+  } finally {
+    s.done()
+  }
+})
+
+// Every way a reply goes stale: its running pieces are killed and its queued ones never start.
+for (const [name, act] of [
+  ['a newer reply from the same tab', (s) => s.f.reply(reply('a', 'Newer.'))],
+  ["the tab's next turn", (s) => s.f.sessions([working('a'), waiting('b')])],
+  ["a stop (the speaker mark's click)", (s) => s.f.markerClick({ tabId: 'a', toggleId: 'speak' })],
+  ['Pause all', (s) => s.f.openPage().send({ type: 'save', settings: { ...SET.defaults(), ...RU, paused: true } })],
+  ['ccc speak stop', (s) => s.f.ccc(['stop'])],
+]) {
+  test(`${name} kills every running piece of the reply and starts none of its queued ones`, T, async () => {
+    const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_HANG_ON: 'Para' } })
+    try {
+      await saveSettings(s.f, RU)
+      await settle()
+      s.f.sessions([waiting('a'), waiting('b')])
+      // 16 pieces: the opening is said, the next four hang in their slots, the rest wait for one.
+      const opening = 'The opening line is said at once. ' + 'It goes on long enough to be a piece of its own. '.repeat(3)
+      s.f.reply(reply('a', opening + '\n\n' + longReply(16).split('\n\n').slice(1).join('\n\n')))
+      await until(() => s.rt.says().length === 1)
+      await until(() => runs(s).length === 5 && runs(s).filter((c) => alive(c.pid)).length === 4)
+      await settle(150)
+      assert.equal(runs(s).length, 5, 'the opening, four running; the rest queued')
+      const live = runs(s).filter((c) => alive(c.pid))
+      await act(s)
+      await until(() => live.every((c) => !alive(c.pid)))
+      if (name.startsWith('a newer')) await until(() => s.rt.says().length === 2)
+      await settle(300)
+      // None of the queued pieces started (a newer reply's own run is the only new one).
+      assert.equal(runs(s).length, name.startsWith('a newer') ? 6 : 5)
+      assert.equal(s.speak.last.error, null)
+    } finally {
+      s.done()
+    }
+  })
+}
+
+test('the voice starved while the next piece gives nothing: the reply ends there after the stall, with why', T, async () => {
+  const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_HANG_ON: 'Para 1 starts' }, pieceOptions: { starvedMs: 300 } })
+  try {
+    await saveSettings(s.f, RU)
+    s.f.reply(reply('a', longReply(3)))
+    // All of the opening piece handed over (its last sentence goes when its run ends; a hand-over after the report
+    // would take it back): the fake's answer ends with ")".
+    const handed = () => [s.rt.says()[0].text, ...s.rt.appends().map(([, t]) => t)].join(' ')
+    await until(() => s.rt.says().length === 1 && handed().endsWith(')'))
+    s.rt.starve(s.rt.open()[0], true) // the voice said it all
+    await until(() => s.rt.ends().length === 1)
+    assert.match(s.speak.last.error, /translation: the translation stalled: the voice waited 0\.3 s for the next text; stopped reading there/)
+  } finally {
+    s.done()
+  }
+})
+
+test('a slow piece while the voice is still busy: not cut, and a starved report taken back stops the stall', T, async () => {
+  const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_SLOW_ON: 'Para 1 starts', FAKE_CLAUDE_SLOW_MS: '900' }, pieceOptions: { starvedMs: 300 } })
+  try {
+    await saveSettings(s.f, RU)
+    s.f.reply(reply('a', longReply(3)))
+    await until(() => s.rt.open().length === 1)
+    const id = s.rt.open()[0]
+    // A report the worker sent before an append reached it, then took back: no stall runs meanwhile.
+    s.rt.starve(id, true)
+    s.rt.starve(id, false)
+    await until(() => s.rt.ends().length === 1)
+    assert.equal(s.speak.last.error, null)
+    const all = [s.rt.says()[0].text, ...s.rt.appends().map(([, t]) => t)].join(' ')
+    assert.deepEqual([...all.matchAll(/Пара (\d) стартс\./g)].map((m) => Number(m[1])), [0, 1, 2])
   } finally {
     s.done()
   }

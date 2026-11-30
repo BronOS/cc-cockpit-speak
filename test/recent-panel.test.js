@@ -452,9 +452,9 @@ test('each translation logs a start and an end line with the result and ms, neve
       const got = lines()
       assert.equal(got.length, 2, got.join('\n'))
       assert.match(got[0], /^speak: translation #1 start: reply, haiku\/default, \d+ chars$/)
-      // A reply's end line has the time to its first sentence too (none when it failed before one).
+      // A reply's end line has its piece count and the time to its first sentence (none when it failed before one).
       const first = mode === 'ok' ? '\\d+ ms' : 'none'
-      assert.match(got[1], new RegExp('^speak: translation #1 end: ' + (mode === 'ok' ? 'ok' : 'failed') + ', \\d+ ms, first sentence ' + first + '$'))
+      assert.match(got[1], new RegExp('^speak: translation #1 end: ' + (mode === 'ok' ? 'ok' : 'failed') + ', \\d+ ms, 1 piece, first sentence ' + first + '$'))
       assert.ok(!JSON.stringify(w.f.logs).includes(MARK), 'the text is never logged')
       w.f.panel({ type: 'repeat', id: w.f.panelState().recent[0].id })
       await until(() => rt.repeats().length === 1)

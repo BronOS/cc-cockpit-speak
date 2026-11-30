@@ -21,6 +21,7 @@
 const crypto = require('node:crypto')
 const { toSpeech, limitSpeech } = require('./lib/clean')
 const { createTranslator, MODELS, EFFORTS } = require('./lib/translate')
+const { translateReply } = require('./lib/pieces')
 const SET = require('./lib/settings')
 const { createReplies, TOGGLE } = require('./lib/replies')
 const CLI = require('./lib/cli')
@@ -689,7 +690,7 @@ function createSpeak(ctx, deps = {}) {
     const onStale = () => run.abort()
     t.signal.addEventListener('abort', onStale, { once: true })
     let said = null // runtime.say's promise, once the item started
-    let firstAt = null
+    let job = null
     // Hand-overs one at a time, in order: the first awaits stillWanted and starts the item, and an append must never
     // overtake it.
     let chain = Promise.resolve()
@@ -702,7 +703,9 @@ function createSpeak(ctx, deps = {}) {
       if (!replies.current(tabId, t.gen) || !(await stillWanted(startedAt)) || !replies.current(tabId, t.gen) || run.signal.aborted) {
         return run.abort()
       }
-      said = Promise.resolve(runtime.say({ ...base, id, text, lang: p.to, voice: s.voices[p.to], stream: true }))
+      // The worker says when the voice has said all it got and waits: the reply's stall counts only then.
+      const onStarved = (on) => job && job.starved(on)
+      said = Promise.resolve(runtime.say({ ...base, id, text, lang: p.to, voice: s.voices[p.to], stream: true }, { onStarved }))
       said.then(
         (res) => {
           noteResult('reply', res)
@@ -715,23 +718,28 @@ function createSpeak(ctx, deps = {}) {
     const t0 = Date.now()
     let r
     try {
-      r = await translator.translateStream(p.source, {
+      // In pieces translated side by side, handed over in order (lib/pieces.js); one --help check for all of them.
+      job = translateReply(translator, p.source, {
         to: p.to,
         model: s.translate.model,
         effort: s.translate.effort,
         signal: run.signal,
         onText: (text) => {
-          if (firstAt === null) firstAt = Date.now()
           chain = chain.then(() => deliver(text)).catch((e) => fail('reply: ' + why(e)))
         },
+        ...(deps.pieceOptions || {}),
       })
+      r = await job.done
       await chain
     } finally {
       t.signal.removeEventListener('abort', onStale)
     }
     const cancelled = !r.ok && (r.reason === 'cancelled' || run.signal.aborted)
-    const first = firstAt === null ? 'none' : `${firstAt - t0} ms`
-    log.info(`speak: translation #${n} end: ${r.ok ? 'ok' : cancelled ? 'cancelled' : 'failed'}, ${Date.now() - t0} ms, first sentence ${first}`)
+    // Counts and times only, never the text. first sentence: to the first text handed to the voice.
+    const first = r.firstMs === null ? 'none' : `${r.firstMs} ms`
+    const pieces = `${r.pieces} piece${r.pieces === 1 ? '' : 's'}`
+    const fixes = r.fixes ? `, ${r.fixes} fixed${r.unfixed ? ` (${r.unfixed} left unfixed)` : ''}` : ''
+    log.info(`speak: translation #${n} end: ${r.ok ? 'ok' : cancelled ? 'cancelled' : 'failed'}, ${Date.now() - t0} ms, ${pieces}, first sentence ${first}${fixes}`)
     if (said) {
       runtime.end(id)
       replies.settle(tabId, t.gen)
