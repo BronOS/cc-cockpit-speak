@@ -121,7 +121,8 @@ every negation kept; the Russian one also says how the voice wants names (in Cyr
 words). It was tested blind on 20 real replies. For a voice that reads only its own script (Russian, Hindi), a
 reminder follows the text: the answer must hold no Latin letter and no digit. For Russian, a sentence that still has
 one waits for a second, short call, the word map: it answers only how each such word is said, and Speak puts those
-spoken forms in place of exactly those words (a form in Latin letters, digits or of an odd length is not taken; when
+spoken forms in place of exactly those words (a form in Latin letters or digits, longer than a reading of its word
+can be, or for a number not in number words, is not taken; when
 the call fails the sentence is said as it was, and the voice skips what it cannot read).
 
 - **A long reply is translated in two parts and read sentence by sentence.** Claude thinks before its first word,
