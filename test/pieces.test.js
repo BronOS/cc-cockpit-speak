@@ -229,7 +229,7 @@ test('a later piece that fails twice ends the reply there, after the pieces befo
   }
 })
 
-test('the 3x cap applies per piece, and a capped piece ends the reply with the rest-on-screen sentence', T, async () => {
+test('the 3x cap applies per piece: each is cut, the next follows, and only the last ends with the rest-on-screen sentence', T, async () => {
   const s = setup({ FAKE_CLAUDE_MODE: 'long', FAKE_CLAUDE_CHUNK: '60' })
   try {
     const { got, job } = s.run(reply(3))
@@ -237,8 +237,43 @@ test('the 3x cap applies per piece, and a capped piece ends the reply with the r
     assert.equal(r.ok, true)
     assert.equal(r.capped, true)
     assert.ok(got.at(-1).endsWith('El resto está en la pantalla.'))
-    assert.deepEqual(order(got), [0])
-    assert.ok(got.join(' ').length <= 3 * para(0).length)
+    assert.equal(got.join(' ').split('El resto').length, 2, 'said once')
+    assert.deepEqual(order(got), [0, 1, 2])
+    // Each piece within three times its own length (300 characters here, the floor).
+    for (const part of got.join(' ').split(/(?=RU\(Para)/)) assert.ok(part.length <= 3 * 300 + 1, String(part.length))
+  } finally {
+    s.done()
+  }
+})
+
+test('a tiny head that grows past three times itself is not cut: the cap has a floor, and the rest is said', T, async () => {
+  // "Fixed in 0.30.1." becomes several times longer in Russian words; here the fake adds four sentences to it.
+  const s = setup({ FAKE_CLAUDE_LONG_ON: 'Fixed in', FAKE_CLAUDE_LONG_N: '4' })
+  try {
+    const src = 'Fixed in 0.30.1.\n' + para(1, 750)
+    const { got, job } = s.run(src, { split: splitReply })
+    assert.equal(job.pieces, 2)
+    const r = await job.done
+    assert.deepEqual([r.ok, r.capped], [true, undefined])
+    assert.match(got.join(' '), /^RU\(Fixed in 0\.30\.1\.\) Bla bla bla\./)
+    assert.deepEqual(order(got), [1])
+    assert.ok(!got.join(' ').includes('El resto'))
+  } finally {
+    s.done()
+  }
+})
+
+test('a capped head never ends the reply: it is cut without the rest-on-screen sentence and the rest is said', T, async () => {
+  const s = setup({ FAKE_CLAUDE_LONG_ON: 'Para 0 starts', FAKE_CLAUDE_CHUNK: '60' })
+  try {
+    const { got, job } = s.run(reply(3))
+    const r = await job.done
+    assert.equal(r.ok, true, r.reason)
+    assert.equal(r.capped, undefined)
+    assert.deepEqual(order(got), [0, 1, 2])
+    assert.ok(!got.join(' ').includes('El resto'), 'only the last part may end with the rest-on-screen sentence')
+    const head = got.join(' ').split('RU(Para 1')[0]
+    assert.ok(head.length <= 3 * 300 + 2, 'the head is cut at three times the floor: ' + head.length)
   } finally {
     s.done()
   }

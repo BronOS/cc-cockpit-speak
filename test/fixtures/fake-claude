@@ -23,7 +23,8 @@
 // Per piece, by a marker in the text it got (a reply's pieces run as separate claude runs), stream-json only:
 // FAKE_CLAUDE_SLOW_ON + FAKE_CLAUDE_SLOW_MS: such a run waits that long before its text; FAKE_CLAUDE_HANG_ON: such a run
 // hangs before its text (31 s, then exits); FAKE_CLAUDE_FAIL_ON: such a run fails before its text (stderr, exit 1),
-// only once when FAKE_CLAUDE_FAIL_ONCE names a file (made by the first failure).
+// only once when FAKE_CLAUDE_FAIL_ONCE names a file (made by the first failure); FAKE_CLAUDE_LONG_ON: such a run's
+// answer ends with "Bla bla bla." FAKE_CLAUDE_LONG_N times (default 200), as the long mode does for every run.
 // FAKE_CLAUDE_HELP_DROP: a flag to leave out of --help. FAKE_CLAUDE_ARGV: a file each run appends its argv to (JSON, one
 // line). FAKE_CLAUDE_STDIN: a file each run appends its stdin to (JSON string, one line).
 const fs = require('node:fs')
@@ -51,6 +52,9 @@ process.stdin.on('end', () => {
   if (tail.startsWith('Words:\n')) return void wordMap(tail.slice('Words:\n'.length).split('\n'))
   let answer = m ? 'RU(' + m[1] + ')' : 'UNFENCED(' + input + ')'
   if (mode === 'long') answer += ' ' + 'Bla bla bla. '.repeat(200)
+  if (process.env.FAKE_CLAUDE_LONG_ON && m && m[1].includes(process.env.FAKE_CLAUDE_LONG_ON)) {
+    answer += ' ' + 'Bla bla bla. '.repeat(Number(process.env.FAKE_CLAUDE_LONG_N) || 200)
+  }
   if (tail.startsWith('Translate the text above')) answer = cyr(answer)
   if (format === 'stream-json') return void streamJson(answer, m ? m[1] : input)
   if (mode === 'hang') return void setTimeout(() => process.exit(0), 31000)
