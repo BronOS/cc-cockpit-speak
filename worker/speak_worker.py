@@ -384,6 +384,7 @@ class Queue:
         self.voice, self.player, self.send, self.broadcast = voice, player, send, broadcast
         self.max_age, self.clock, self.fake_log, self.wall = max_age, clock, fake_log, wall
         self.log = log or (lambda *a, **k: None)
+        self.seeded = False  # a host's rows were taken (Queue.seed)
         self.recent = []  # newest first, at most RECENT_MAX: {id, kind, tabId, label, text, lang, voice, speed, at, result}
         self.queue_len = 0
         self.now_playing = None  # the last progress message of the item playing
@@ -425,6 +426,17 @@ class Queue:
             self.log("queued", item)
             self._queue_changed()
             self.cv.notify_all()
+
+    def seed(self, rows):
+        """A host's rows from the worker before this one (Recent outlives a restart; memory only, never on disk). Only
+        into an empty list never seeded: the first seed wins, and a worker that has said anything keeps its own."""
+        with self.cv:
+            if self.recent or self.seeded or not rows:
+                return False
+            self.seeded = True
+            self.recent = rows[:RECENT_MAX]
+            self._recent_changed()
+            return True
 
     def repeat(self, rid, of, conn):
         """Plays a recent row again: its exact text, voice, lang and speed, never deduped, under the row's id."""
@@ -534,7 +546,9 @@ class Queue:
     def recent_message(self):
         # The list goes to every host on each change: each row's text is cut for it (a reply is at most 6,000
         # characters by the host's cap; the worker takes up to MAX_TEXT). Repeat plays this worker's whole copy.
-        keep = ("id", "kind", "tabId", "label", "text", "lang", "at", "result")
+        # voice and speed too: a host keeps the rows through a worker restart and seeds the next worker with them, and
+        # Repeat plays a row with its own voice and speed.
+        keep = ("id", "kind", "tabId", "label", "text", "lang", "voice", "speed", "at", "result")
         rows = []
         for r in self.recent:
             row = {k: r[k] for k in keep if r[k] is not None}
@@ -808,6 +822,28 @@ def valid_say(msg):
     return None
 
 
+def seed_row(r):
+    """A recent row a host sends back (see Queue.seed), checked like a say, or None."""
+    if not isinstance(r, dict):
+        return None
+    r = {k: repair(v) for k, v in r.items()}
+    msg = {"id": r.get("id"), "kind": r.get("kind"), "text": r.get("text"), "lang": r.get("lang"),
+           "voice": r.get("voice"), "speed": r.get("speed"), "label": r.get("label")}
+    if r.get("tabId") is not None:
+        msg["tabId"] = r["tabId"]
+    if msg["kind"] not in KINDS or valid_say(msg) or len(msg["text"]) > RECENT_TEXT:
+        return None
+    at = r.get("at")
+    if not isinstance(at, (int, float)) or isinstance(at, bool):
+        return None
+    result = r.get("result")
+    if result is not None and not (isinstance(result, str) and re.fullmatch(r"[a-z]{1,20}", result)):
+        result = None  # a word like "played" or "stopped", nothing else
+    return {"id": msg["id"], "kind": msg["kind"], "tabId": msg.get("tabId"), "label": msg["label"],
+            "text": msg["text"], "lang": msg["lang"], "voice": msg["voice"], "speed": float(msg["speed"]),
+            "at": int(at), "result": result}
+
+
 # ---------- the socket ----------
 
 class Server:
@@ -902,6 +938,10 @@ class Server:
             if sid is not None and not isinstance(sid, str):
                 return
             self.queue.stop(tab, kind, sid)
+        elif op == "seed":
+            rows = msg.get("list")
+            if isinstance(rows, list):
+                self.queue.seed([r for r in (seed_row(x) for x in rows[:RECENT_MAX]) if r])
         elif op == "quit":
             self.stopping.set()
 

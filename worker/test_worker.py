@@ -308,7 +308,8 @@ class Recent(unittest.TestCase):
         a = self.last_list()[1]
         self.assertEqual((a["text"], a["label"], a["lang"], a["kind"], a["tabId"], a["at"], a["result"]),
                          ("First reply.", "Reply one", "en", "reply", "t1", 1000000, "played"))
-        self.assertNotIn("voice", a)  # the panel needs no voice; repeat reads it from the worker's own copy
+        # voice and speed go to the hosts too: they keep the rows through a worker restart and seed the next worker.
+        self.assertEqual((a["voice"], a["speed"]), ("af_heart", 1.0))
 
     def test_at_most_twenty_the_oldest_goes(self):
         for i in range(21):
@@ -570,6 +571,50 @@ class StopAtAPieceEnd(unittest.TestCase):
         self.assertEqual(rec.result("a"), "stopped")
         time.sleep(0.2)
         self.assertEqual(len(made), 2, "the first piece and the one made while it played: none after the stop")
+
+
+class Seed(unittest.TestCase):
+    def queue(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        rec = Recorder()
+        q = w.Queue(w.FakeVoice(0.001, tmp.name), w.Player([]), rec.send, rec.broadcast, fake_log=rec.log)
+        t = threading.Thread(target=q.run, daemon=True)
+        t.start()
+        self.addCleanup(lambda: (q.close(), t.join(2)))
+        return q, rec
+
+    def row(self, id, **kw):
+        r = {"id": id, "kind": "reply", "tabId": "t1", "label": "Reply", "text": "Said before.", "lang": "en",
+             "voice": "bm_george", "speed": 1.1, "at": 1000, "result": "played"}
+        r.update(kw)
+        return r
+
+    def test_the_first_seed_fills_an_empty_list_and_a_repeat_plays_it_with_its_voice(self):
+        q, rec = self.queue()
+        self.assertTrue(q.seed([w.seed_row(self.row("a"))]))
+        self.assertFalse(q.seed([w.seed_row(self.row("b"))]), "the first seed wins")
+        self.assertEqual([r["id"] for r in q.recent_message()["list"]], ["a"])
+        self.assertEqual(q.recent_message()["list"][0]["voice"], "bm_george")
+        q.repeat("r1", "a", None)
+        until(lambda: rec.full, "the repeat played")
+        self.assertEqual(rec.full[0], {"lang": "en", "voice": "bm_george", "speed": 1.1})
+
+    def test_a_worker_that_said_something_keeps_its_own_list(self):
+        q, rec = self.queue()
+        q.say(say("own", "Mine."), None)
+        self.assertEqual(rec.result("own"), "played")
+        self.assertFalse(q.seed([w.seed_row(self.row("old"))]))
+        self.assertEqual([r["id"] for r in q.recent_message()["list"]], ["own"])
+
+    def test_seed_rows_are_checked_like_a_say(self):
+        ok = self.row("a")
+        self.assertIsNotNone(w.seed_row(ok))
+        for bad in ({"kind": "sample"}, {"lang": "de"}, {"voice": "ef_dora"}, {"speed": 9}, {"at": "x"},
+                    {"text": "x" * (w.RECENT_TEXT + 1)}, {"id": ""}, {"label": "x" * 500}):
+            self.assertIsNone(w.seed_row({**ok, **bad}), bad)
+        self.assertIsNone(w.seed_row({**ok, "result": "<b>"})["result"])
+        self.assertIsNone(w.seed_row("not a row"))
 
 
 class Bounds(unittest.TestCase):

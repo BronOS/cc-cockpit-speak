@@ -386,7 +386,7 @@ test('progress: piece n of m and a time left; the state has the worker pid and t
   }
 })
 
-test('no text in speak.log or any file under appDataDir; the list is gone when the worker stops', { skip, timeout: 20000 }, async () => {
+test('no text in speak.log or any file under appDataDir, before or after a worker restart (Recent stays in memory)', { skip, timeout: 20000 }, async () => {
   const marker = 'Quokka marker phrase'
   const { w, appDataDir, close } = windows(1)
   const rt = w[0].rt
@@ -406,11 +406,15 @@ test('no text in speak.log or any file under appDataDir; the list is gone when t
     for (const f of files) assert.ok(!fs.readFileSync(f).includes('Quokka'), `text in ${path.relative(appDataDir, f)}`)
     const evs = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
     assert.ok(['say', 'queued', 'play-start', 'play-end'].every((ev) => evs.some((e) => e.ev === ev && e.id === 'a')))
+    const pidBefore = rt.state().workerPid
     w[0].ctx.processes.spawned.find((p) => !p.exited).kill()
-    await until(() => rt.recent().length === 0, 'the list went with the worker')
-    await until(() => rt.state().worker === 'up', 'a new worker')
-    assert.deepEqual(rt.recent(), [])
+    await until(() => rt.state().worker === 'up' && rt.state().workerPid !== pidBefore, 'a new worker')
+    assert.deepEqual(rt.recent().map((r) => r.id), ['u', 'a'], 'kept in memory and seeded into the new worker')
     await until(() => fs.readFileSync(log, 'utf8').includes('"restart"'), 'the restart logged')
+    const after = []
+    const walk2 = (d) => fs.readdirSync(d, { withFileTypes: true }).forEach((e) => (e.isDirectory() ? walk2(path.join(d, e.name)) : e.isFile() && after.push(path.join(d, e.name))))
+    walk2(appDataDir)
+    for (const f of after) assert.ok(!fs.readFileSync(f).includes('Quokka'), `text in ${path.relative(appDataDir, f)} after the restart`)
   } finally {
     close()
   }
@@ -827,5 +831,57 @@ test('a window closing just after its worker started: the other takes over at on
   } finally {
     a.rt.close()
     b.rt.close()
+  }
+})
+
+// ---------- Recent outlives a worker restart ----------
+
+test('Recent outlives the window that ran the worker: the other window seeds the next worker, and never shows it empty', { skip, timeout: 20000 }, async () => {
+  const appDataDir = tmp()
+  fakeInstalled(appDataDir)
+  const store = sharedStore()
+  const shown = []
+  const mk = (onRecent) => {
+    const ctx = makeCtx({ appDataDir, store })
+    return { ctx, rt: createRuntime(ctx, { onRecent }, { facts: FACTS, python: PYTHON, workerArgs: ['--fake-voice', '0.01'], timings: T, playerExists: () => true }) }
+  }
+  const a = mk()
+  await until(() => a.rt.state().worker === 'up', 'A up')
+  const b = mk((list) => shown.push(list.map((r) => r.id)))
+  try {
+    await until(() => b.rt.state().worker === 'up', 'B up')
+    assert.equal((await a.rt.say({ id: 'r1', kind: 'reply', tabId: 't1', text: 'Said before.', lang: 'en', voice: 'bm_george', speed: 1.2 })).result, 'played')
+    await until(() => b.rt.recent().length === 1, 'B lists it')
+    const from = shown.length // what B showed before the row came is not the point
+    const pidBefore = b.rt.state().workerPid
+    a.rt.close()
+    await until(() => b.rt.state().worker === 'up' && b.rt.state().workerPid !== pidBefore, 'B runs a new worker')
+    assert.deepEqual(b.rt.recent().map((r) => r.id), ['r1'])
+    assert.ok(!('voice' in b.rt.recent()[0]), 'voice and speed stay inside')
+    assert.ok(shown.slice(from).every((ids) => ids.length > 0), 'never shown empty: ' + JSON.stringify(shown))
+    assert.equal((await b.rt.repeat('r1')).result, 'played', 'the new worker has the row')
+  } finally {
+    a.rt.close()
+    b.rt.close()
+  }
+})
+
+test('after a crash Repeat plays the row with its own voice and speed; Remove clears Recent', { skip, timeout: 20000 }, async () => {
+  const { rt, ctx, readPlayed } = oneWindow(tmp())
+  try {
+    await until(() => rt.state().worker === 'up', 'up')
+    assert.equal((await rt.say({ id: 'r1', kind: 'reply', tabId: 't1', text: 'Said before.', lang: 'en', voice: 'bm_george', speed: 1.2 })).result, 'played')
+    await until(() => rt.recent().length === 1, 'listed')
+    ctx.processes.spawned.find((p) => !p.exited).kill()
+    await until(() => rt.state().worker !== 'up', 'down')
+    assert.equal(rt.recent().length, 1, 'kept while the worker is gone')
+    await until(() => rt.state().worker === 'up', 'up again', 15000)
+    assert.equal((await rt.repeat('r1')).result, 'played')
+    const again = readPlayed().filter((p) => p.id === 'r1')
+    assert.deepEqual(again.map((p) => [p.voice, p.speed]), [['bm_george', 1.2], ['bm_george', 1.2]])
+    assert.deepEqual(await rt.remove(), { ok: true })
+    assert.deepEqual(rt.recent(), [])
+  } finally {
+    rt.close()
   }
 })
