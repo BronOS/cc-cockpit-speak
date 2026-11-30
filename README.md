@@ -112,13 +112,30 @@ this computer's speakers; a translated reply replays the translation without a n
 When translation is on, everything Speak says is translated first, into the language you picked: replies, Inbox items,
 meetings and Autopilot. English is a choice too, for replies written in another language. The translation
 runs on your own Claude login: `claude -p` with no tools, no MCP servers and none of your hooks, plugins, skills or
-CLAUDE.md (`--safe-mode --restricted --strict-mcp-config --tools "" --permission-prompts none`). The text goes on
-stdin, and the run starts in Speak's own folder, never your project. Before each run Speak checks that your
-`claude --help` lists every one of these flags, and refuses to run when one is missing. If a translation fails or
-takes over 30 seconds, the original text is said by the English voice and the status says why. A translation that
-runs past three times the length of its source is cut at a sentence and ends with "the rest is on screen" in that
-language. With Haiku, a reply costs about a tenth of a
-cent and takes 3 to 8 seconds.
+CLAUDE.md (`--safe-mode --restricted --strict-mcp-config --tools "" --permission-prompts none`), and no session kept
+(`--no-session-persistence`). The text goes on stdin between `<text>` and `</text>` (a `</text>` inside it is
+written `</ text>`, so it cannot end the text early), and the run starts in Speak's own folder, never your project.
+Before each run Speak checks that your `claude --help` lists every flag the run uses, and refuses to run when one is
+missing. The prompt asks for all of the text, from its first sentence to its last, ordinary words translated and
+every negation kept; the Russian one also says how the voice wants names (in Cyrillic) and each kind of number (in
+words). It was tested blind on 20 real replies.
+
+- **Replies are read sentence by sentence** while their translation is written (`--output-format stream-json
+  --verbose --include-partial-messages`): the voice starts on the first translated sentence and goes on as the next
+  ones arrive.
+- **Before the first sentence:** if none comes within 30 seconds, or the translation fails, the original text is said
+  by the English voice and the status says why.
+- **After reading began:** if the translation fails or no new text comes for 15 seconds, the reading stops there
+  (nothing more of that reply is said) and the status says why.
+- **Inbox items, meetings and Autopilot** are one sentence: translated whole, then said. One that fails or takes over
+  30 seconds is said in English, with the reason in the status.
+- A translation that runs past three times the length of its source is cut at a sentence and ends with "the rest is
+  on screen" in that language.
+
+Measured with Haiku on 2026-11-30: a short reply (about 100 characters) costs a few thousandths of a cent and its
+first sentence is said after 1 to 2 seconds. A reply of about 2,200 characters costs about a third of a cent, most of
+it Claude thinking before its first word, which Speak cannot turn off: the first sentence came after 21 to 22 seconds
+and the rest within 5 seconds more, and one run was still thinking at 30 seconds (the English was said).
 
 ## `ccc speak`
 
@@ -126,9 +143,10 @@ cent and takes 3 to 8 seconds.
   is switched on and the last error. Add `--json` for the same facts as JSON.
 - `ccc speak stop` stops whatever is playing or waiting to be said, in every window.
 - `speak.log` in the plugin's data folder records what happened to each item: said, queued, dropped and why, played,
-  stopped. It names items by id, kind, tab, the text's length and a hash of the announcement key: never the text, the
+  stopped, and when a reply read as its translation streams stopped taking text and why. It names items by id, kind, tab, the text's length and a hash of the announcement key: never the text, the
   label or the key itself. It is capped at 1 MB with one old file kept, and Remove deletes it. Translations are in the plugin's own log (`ccc plugin logs bronos.speak`): a start and
-  an end line each, with the model, the result and the time, never the text.
+  an end line each, with the model, the result and the time (for a reply, the time to its first sentence too), never
+  the text.
 
 ## Platforms
 
@@ -167,7 +185,9 @@ cent and takes 3 to 8 seconds.
 ## Development
 
 `npm test` runs the plugin's tests (`node --test test/`); the worker's own tests are `npm run test:worker`
-(`python3 -m unittest discover -s worker`: Python 3.10+, a fake voice, no sound).
+(`python3 -m unittest discover -s worker`: Python 3.10+, a fake voice, no sound). `node
+scripts/translate-stream-check.js <file>...` runs the streamed translation against the real `claude` (Haiku into
+Russian by default) and prints when each sentence arrived.
 
 **Test mode** is for checks and never needed in normal use. A file `test-mode.json` in Speak's data folder
 (`<cockpit data>/plugin-data/_app/bronos.speak/`) holding `{ "recorder": true }` makes the voice process write each
