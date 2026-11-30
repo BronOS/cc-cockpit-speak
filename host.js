@@ -628,12 +628,13 @@ function createSpeak(ctx, deps = {}) {
    * An announcement's text, in the language the settings ask for: { text, lang, voice } or null (nothing to say, or
    * cancelled). One sentence: translated whole, then said. A failed translation speaks English and says why.
    */
-  async function prepare(markdown, s, signal, { kind }) {
+  async function prepare(markdown, s, signal, { kind, startedAt = Date.now() }) {
     const p = planFor(markdown, s)
     if (!p || !p.to) return p && p.en
     const n = logStart(kind, s, p.source)
     const t0 = Date.now()
-    const r = await translator.translate(p.source, { to: p.to, model: s.translate.model, effort: s.translate.effort, signal })
+    const gate = () => stillWanted(startedAt) // another window's stop, read before each spawn
+    const r = await translator.translate(p.source, { to: p.to, model: s.translate.model, effort: s.translate.effort, signal, gate })
     const result = r.ok ? 'ok' : r.reason === 'cancelled' || (signal && signal.aborted) ? 'cancelled' : 'failed'
     log.info(`speak: translation #${n} end: ${result}, ${Date.now() - t0} ms`)
     if (r.ok) return { text: r.text, lang: p.to, voice: s.voices[p.to] }
@@ -729,6 +730,8 @@ function createSpeak(ctx, deps = {}) {
         },
         // What the reminder left in Latin letters or digits, said as words before the voice gets it (Russian).
         fix: translator.canFix(p.to) ? (kept, o) => translator.fixWords(kept, o) : undefined,
+        // Read before each claude spawn: a Stop or Pause all in another window reaches this one only by the stamp.
+        gate: async () => replies.current(tabId, t.gen) && (await stillWanted(startedAt)),
         ...(deps.pieceOptions || {}),
       })
       r = await job.done
@@ -767,7 +770,7 @@ function createSpeak(ctx, deps = {}) {
         const startedAt = Date.now()
         const s = await fresh()
         if (s.paused || !ready() || !runtime) return
-        const plan = await prepare(a.text, s, ac.signal, { kind: a.kind })
+        const plan = await prepare(a.text, s, ac.signal, { kind: a.kind, startedAt })
         if (!plan || ac.signal.aborted || !(await stillWanted(startedAt)) || ac.signal.aborted) return
         const res = await runtime.say({
           id: crypto.randomUUID(),

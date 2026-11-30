@@ -784,6 +784,29 @@ for (const [name, act] of [
   })
 }
 
+test('a stop in another window: a reply waiting for a slot reads the shared stamp before each spawn, and starts nothing', T, async () => {
+  // One slot, held by tab b's run (it hangs until its idle bound); tab a's reply waits behind it for its --help check.
+  const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_HANG_ON: 'Holder' }, translatorOptions: { maxRuns: 1, idleMs: 500 } })
+  try {
+    await saveSettings(s.f, RU)
+    s.f.reply(reply('b', 'Holder text.'))
+    await until(() => runs(s).length === 1)
+    s.f.reply(reply('a', longReply(4)))
+    await settle(20)
+    // Another window's Stop or Pause all: this window learns it only from the shared stamp.
+    await s.f.ctx.appStorage.set('stoppedAt', Date.now())
+    const ends = () => s.f.logs.map(([, m]) => m).filter((l) => /translation #\d+ end/.test(l))
+    await until(() => ends().length === 2)
+    await new Promise((r) => setTimeout(r, 200))
+    assert.equal(s.spawned.filter((a) => a[1] === '--help').length, 1, "only b's check ran")
+    assert.equal(runs(s).length, 1, "only b's run: a started none")
+    assert.equal(s.rt.says().length, 0)
+    assert.ok(ends().some((l) => /end: cancelled, \d+ ms, 2 pieces/.test(l)), ends().join(' | '))
+  } finally {
+    s.done()
+  }
+})
+
 // longReply(3): the head is parts zero and one (one is under 300 characters), the rest is part two.
 test('the voice starved while the next piece gives nothing: the reply ends there after the stall, with why', T, async () => {
   const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_HANG_ON: 'Part two starts' }, pieceOptions: { starvedMs: 300 } })
