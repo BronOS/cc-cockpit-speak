@@ -147,10 +147,12 @@ the call fails the sentence is said as it was, and the voice skips what it canno
   and ends with "the rest is on screen" in that language; the reply ends there.
 - The reply's row in Recent holds the whole translation, in order; Repeat says it again with no Claude call.
 
-Measured with Haiku on 2026-11-30: a short reply (about 100 characters) costs a few thousandths of a cent and its
-first sentence is said after 1 to 2 seconds. A reply of about 2,200 characters costs about a third of a cent, most of
-it Claude thinking before its first word, which Speak cannot turn off: the first sentence came after 21 to 22 seconds
-and the rest within 5 seconds more, and one run was still thinking at 30 seconds (the English was said).
+Measured with Haiku into Russian on 2026-11-30: a short reply (about 100 characters) costs a few thousandths of a cent
+and its first sentence is said after 1 to 2 seconds. Three real replies of 2,200 to 2,500 characters, three runs each:
+the first sentence after 4 to 7 seconds (16 to 26 seconds as one call), the voice never waiting after it, no Latin
+word left, and a word map in six of the nine runs. Each cost $0.0018 to $0.0044 (3,100 to 7,500 output tokens, most of
+it Claude thinking, which Speak cannot turn off; 3,000 to 3,900 tokens read from cache), against $0.0023 to $0.0035
+for the same reply as one call.
 
 ## `ccc speak`
 
