@@ -143,6 +143,8 @@ cent and takes 3 to 8 seconds.
   the desktop computer.
 - **Closing the voice's window.** When the window that started the voice process closes, the sound stops; the next
   window starts the voice again.
+- **A crash of the voice process.** While it restarts, replies and announcements that come in are not said; the
+  error shows in the Speak panel and on the settings page.
 - **Very large replies.** A reply whose Stop payload is over 1 MiB reaches the plugin as nothing, and is not read.
 - **Russian words with translation off.** The English voice cannot read Cyrillic, so with translation off a Russian
   name or subject (in a reply, a mail or a meeting) is said as "the Russian words". Pick Russian or English under
