@@ -919,6 +919,27 @@ test('a streamed reply: its first sentences, then appends (those sent while the 
   }
 })
 
+test('a window that closes stops its streamed reply still open at the worker another window owns', { skip, timeout: 20000 }, async () => {
+  const { w, appDataDir, close } = windows(2)
+  try {
+    await until(() => w.every((x) => x.rt.state().worker === 'up'), 'both connected')
+    // The window whose worker lost the lock is the one that closes: the worker plays on for the other.
+    const owns = (x) => x.ctx.processes.spawned.some((p) => !p.exited)
+    const guest = w.find((x) => !owns(x))
+    assert.ok(guest, 'one window does not own the worker')
+    const p = guest.rt.say(reply('s1', long(80), 't1', { stream: true }))
+    await until(() => w.some((x) => x.events.playing.some((e) => e.id === 's1' && e.playing)), 's1 playing')
+    guest.rt.close()
+    assert.equal((await p).result, 'stopped')
+    const log = path.join(appDataDir, 'speak.log')
+    const evs = () => fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((e) => e.id === 's1')
+    await until(() => evs().some((e) => e.ev === 'stopped' || e.ev === 'play-end'), 's1 over at the worker')
+    assert.ok(evs().some((e) => e.ev === 'stopped'), JSON.stringify(evs().map((e) => e.ev)))
+  } finally {
+    close()
+  }
+})
+
 test("a streamed reply: the worker's starved and fed reports reach the say's onStarved", { skip, timeout: 20000 }, async () => {
   const { w, readPlayed, close } = windows(1)
   const rt = w[0].rt

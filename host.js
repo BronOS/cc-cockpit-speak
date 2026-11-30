@@ -746,7 +746,10 @@ function createSpeak(ctx, deps = {}) {
     const fixes = r.fixes ? `, ${r.fixes} word map${r.fixes === 1 ? '' : 's'}${r.unfixed ? ` (${r.unfixed} failed)` : ''}` : ''
     log.info(`speak: translation #${n} end: ${r.ok ? 'ok' : cancelled ? 'cancelled' : 'failed'}, ${Date.now() - t0} ms, ${pieces}, first sentence ${first}${fixes}`)
     if (said) {
-      runtime.end(id)
+      // A stale reply (a newer one, the tab's turn, a stop) is stopped where it is: ending it would have the worker
+      // say all it got so far, the voice going on about the old reply. A finished or failed one ends with what it has.
+      if (cancelled) runtime.stop({ id })
+      else runtime.end(id)
       replies.settle(tabId, t.gen)
       if (!r.ok && !cancelled) fail('translation: ' + r.reason + '; stopped reading there')
       return

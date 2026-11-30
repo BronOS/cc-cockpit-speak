@@ -639,7 +639,7 @@ test('a translation with no new text for its idle bound stops the reading there'
   }
 })
 
-test("the tab's next turn while the translation streams: claude is killed, the item stopped and ended, no error", T, async () => {
+test("the tab's next turn while the translation streams: claude is killed, the item stopped (never ended), no error", T, async () => {
   const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_MODE: 'stall' } })
   try {
     await saveSettings(s.f, RU)
@@ -647,11 +647,13 @@ test("the tab's next turn while the translation streams: claude is killed, the i
     s.f.sessions([waiting('a'), waiting('b')])
     s.f.reply(reply('a', 'First one. Second one.'))
     await until(() => s.rt.says().length === 1)
+    const id = s.rt.says()[0].id
     const t0 = Date.now()
     s.f.sessions([working('a'), waiting('b')])
-    await until(() => s.rt.ends().length === 1) // the 15 s stall bound is not what ended it
+    await until(() => s.rt.stops().length === 2) // the 15 s stall bound is not what ended it
     assert.ok(Date.now() - t0 < 2000)
-    assert.deepEqual(s.rt.stops(), [{ tabId: 'a' }])
+    assert.deepEqual(s.rt.stops(), [{ tabId: 'a' }, { id }])
+    assert.deepEqual(s.rt.ends(), [])
     assert.equal(s.speak.last.error, null)
   } finally {
     s.done()
@@ -666,7 +668,8 @@ test('a streamed item ended by the worker first (replaced, a Stop click) ends it
     await until(() => s.rt.open().length === 1)
     const id = s.rt.open()[0]
     s.rt.finish(id, 'stopped')
-    await until(() => s.rt.ends().length === 1)
+    await until(() => s.rt.stops().some((o) => o.id === id))
+    assert.deepEqual(s.rt.ends(), [])
     assert.match(s.speak.last.result, /reply: stopped/)
     assert.equal(s.speak.last.error, null)
   } finally {
@@ -674,7 +677,7 @@ test('a streamed item ended by the worker first (replaced, a Stop click) ends it
   }
 })
 
-test('a newer reply in the same tab while the older one streams: the older run is killed and ended, the newer one said', T, async () => {
+test('a newer reply in the same tab while the older one streams: the older run is killed and stopped, the newer one said', T, async () => {
   const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_MODE: 'stall' } })
   try {
     await saveSettings(s.f, RU)
@@ -684,7 +687,8 @@ test('a newer reply in the same tab while the older one streams: the older run i
     s.f.reply(reply('a', 'New one. More of it.'))
     await until(() => s.rt.says().length === 2)
     assert.equal(s.rt.says()[1].text, cyr('RU(New one.'))
-    await until(() => s.rt.ends().includes(old))
+    await until(() => s.rt.stops().some((o) => o.id === old))
+    assert.ok(!s.rt.ends().includes(old))
     assert.ok(!s.rt.appends().some(([id]) => id === old))
   } finally {
     s.done()
