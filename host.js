@@ -550,7 +550,8 @@ function createSpeak(ctx, deps = {}) {
    * for: { text, lang, voice } or null (nothing to say, or cancelled). A failed translation speaks English and
    * says why in the status.
    */
-  async function prepare(markdown, s, signal, { truncated = false } = {}) {
+  let translations = 0
+  async function prepare(markdown, s, signal, { truncated = false, kind = 'reply' } = {}) {
     const english = limitSpeech(toSpeech(markdown), { truncated }).text
     if (!english.trim()) return null
     const en = { text: english, lang: 'en', voice: s.enVoice }
@@ -565,7 +566,14 @@ function createSpeak(ctx, deps = {}) {
       return en
     }
     const source = limitSpeech(toSpeech(markdown, { keepRussian: true }), { truncated }).text
+    // One line at the start and one at the end of each translation (ccc plugin logs bronos.speak): the kind, the
+    // model, the length and the time, never the text. A Repeat replays what was said and translates nothing.
+    const n = ++translations
+    const t0 = Date.now()
+    log.info(`speak: translation #${n} start: ${kind}, ${s.translate.model}/${s.translate.effort}, ${source.length} chars`)
     const r = await translator.translate(source, { to: 'ru', model: s.translate.model, effort: s.translate.effort, signal })
+    const result = r.ok ? 'ok' : r.reason === 'cancelled' || (signal && signal.aborted) ? 'cancelled' : 'failed'
+    log.info(`speak: translation #${n} end: ${result}, ${Date.now() - t0} ms`)
     if (r.ok) return { text: r.text, lang: 'ru', voice: s.ruVoice }
     if (r.reason === 'cancelled' || (signal && signal.aborted)) return null
     fail('translation: ' + r.reason + '; spoke English')
@@ -611,7 +619,7 @@ function createSpeak(ctx, deps = {}) {
         const startedAt = Date.now()
         const s = await fresh()
         if (s.paused || !ready() || !runtime) return
-        const plan = await prepare(a.text, s, ac.signal)
+        const plan = await prepare(a.text, s, ac.signal, { kind: a.kind })
         if (!plan || ac.signal.aborted || !(await stillWanted(startedAt)) || ac.signal.aborted) return
         const res = await runtime.say({
           id: crypto.randomUUID(),
