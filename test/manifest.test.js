@@ -26,7 +26,7 @@ test('the settings page is app-wide and exists; ccc speak is declared; inbox and
   assert.ok(fs.existsSync(path.join(root, m.contributes.settings.page.entry)))
   assert.equal(m.contributes.cli[0].name, 'speak')
   assert.ok(m.contributes.cli[0].summary.length <= 200 && m.contributes.cli[0].usage.length <= 500)
-  assert.deepEqual(m.services, { uses: { inbox: 1, calendar: 1 } })
+  assert.deepEqual(m.services, { uses: { inbox: 1, calendar: 1, autopilot: 1 } })
 })
 
 test("every window's Claude tabs are declared (Go to tab greys out a closed one)", T, () => {

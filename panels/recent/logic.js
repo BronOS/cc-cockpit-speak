@@ -3,7 +3,7 @@
 ;(function (root) {
   'use strict'
 
-  const KIND_NAMES = { reply: 'Reply', inbox: 'Inbox', calendar: 'Meeting' }
+  const KIND_NAMES = { reply: 'Reply', inbox: 'Inbox', calendar: 'Meeting', autopilot: 'Autopilot' }
 
   /** "10:41" (24-hour, local), or '' with no time. */
   function timeText(at, tz) {

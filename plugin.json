@@ -50,7 +50,8 @@
   "services": {
     "uses": {
       "inbox": 1,
-      "calendar": 1
+      "calendar": 1,
+      "autopilot": 1
     }
   }
 }

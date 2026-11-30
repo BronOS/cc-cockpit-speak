@@ -344,6 +344,18 @@ test('the settings page posts only validated messages', T, async () => {
   }
 })
 
+test("Stop on the sample stops the sample only, not what other windows queued", T, async () => {
+  const s = setup()
+  try {
+    const p = s.f.openPage()
+    p.send({ type: 'stopSample' })
+    await until(() => s.rt.stops().length === 1)
+    assert.deepEqual(s.rt.stops(), [{ kind: 'sample' }])
+  } finally {
+    s.done()
+  }
+})
+
 test('Play calls runtime.sample; install, cancel and remove reach the runtime', T, async () => {
   const s = setup()
   try {
@@ -410,7 +422,7 @@ test('announcements: the announcer gets settings, ready and say; say reaches the
   try {
     await settle()
     assert.equal(typeof given.settings, 'function')
-    assert.deepEqual(given.settings(), { paused: false, inbox: { on: true, groups: ['now'] }, calendar: { on: true, lead: 2 } })
+    assert.deepEqual(given.settings(), { paused: false, inbox: { on: true, groups: ['now'] }, calendar: { on: true, lead: 2 }, autopilot: { on: true } })
     assert.equal(given.ready(), true)
     given.say({ key: 'ann:1', kind: 'inbox', text: 'Mail from Anna Petrova: the contract is signed.' })
     given.say({ key: 'ann:2', kind: 'reply', text: 'never' })

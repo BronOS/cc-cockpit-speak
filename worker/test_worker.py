@@ -541,6 +541,42 @@ class Languages(unittest.TestCase):
         self.assertEqual(rec.full[0]["lang"], "es")
 
 
+class Bounds(unittest.TestCase):
+    def test_a_sentence_with_no_full_stop_never_becomes_one_huge_piece(self):
+        words = " ".join(f"word{i}" for i in range(5000))
+        parts = w.pieces(words)
+        self.assertGreater(len(parts), 50)
+        self.assertTrue(all(0 < len(p) <= 320 for p in parts))
+        self.assertEqual(" ".join(parts), words)  # nothing lost or doubled
+        blob = "x" * 1000  # no space at all: cut hard
+        self.assertEqual([len(p) for p in w.pieces(blob)], [320, 320, 320, 40])
+
+    def test_stdin_is_drained_in_small_reads_and_never_kept(self):
+        r, wfd = os.pipe()
+        sizes = []
+        real = os.read
+
+        def spy(fd, n):
+            sizes.append(n)
+            return real(fd, n)
+
+        def feed():
+            for _ in range(64):
+                os.write(wfd, b"\0" * 65536)
+            os.close(wfd)
+
+        t = threading.Thread(target=feed)
+        t.start()
+        old, w.os.read = w.os.read, spy
+        try:
+            w.drain(r)
+        finally:
+            w.os.read = old
+            os.close(r)
+            t.join(5)
+        self.assertTrue(sizes and max(sizes) <= 65536)
+
+
 class CheckSocket(unittest.TestCase):
     def test_the_install_check_binds_the_real_socket_name_first(self):
         import io

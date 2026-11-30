@@ -3,7 +3,8 @@
 // A fake claude for the translation tests, shaped after the real one (2.1.332): --help prints the flag list
 // ("-p, --print", "--model <model>", ...), and -p reads the text on stdin and prints the answer on stdout.
 // FAKE_CLAUDE_MODE: ok (prints "RU(" + stdin + ")"), hang (sleeps 31 s, then exits: never loops), fail (stderr
-// and exit 1), empty (exit 0, no output). FAKE_CLAUDE_HELP_DROP: a flag to leave out of --help.
+// and exit 1), empty (exit 0, no output), print-fail (prints the answer, then exits 1 with nothing on stderr), long (the
+// answer and then the same sentence 200 times). FAKE_CLAUDE_HELP_DROP: a flag to leave out of --help.
 // FAKE_CLAUDE_ARGV: a file each run appends its argv to (JSON, one line).
 const fs = require('node:fs')
 const argv = process.argv.slice(2)
@@ -27,5 +28,11 @@ process.stdin.on('end', () => {
     process.exit(1)
   }
   if (mode === 'empty') process.exit(0)
+  if (mode === 'print-fail') {
+    process.stdout.write('RU(' + input + ')\n')
+    process.exitCode = 1
+    return
+  }
+  if (mode === 'long') return void process.stdout.write('RU(' + input + ') ' + 'Bla bla bla. '.repeat(200) + '\n')
   process.stdout.write('RU(' + input + ')\n')
 })

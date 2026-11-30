@@ -52,6 +52,13 @@ test('panel rows: a reply shows the start of what was said, an announcement its 
   assert.equal(P.timeText(0), '')
 })
 
+test('an Autopilot row: its sentence, "Autopilot" and the time', T, () => {
+  const at = Date.UTC(2026, 10, 29, 11, 2)
+  assert.deepEqual(P.rowView({ kind: 'autopilot', label: 'Autopilot is on it: Deploy failed on www.', text: 'x', lang: 'en', at }, 'UTC'), { title: 'Autopilot is on it: Deploy failed on www.', badge: null, meta: 'Autopilot · 11:02' })
+  assert.equal(R.item({ id: 'a', kind: 'autopilot', text: 't', tabId: 'ap1' }).tabId, 'ap1')
+  assert.equal(R.labelFor({ kind: 'autopilot', text: '' }), 'Autopilot')
+})
+
 test('the card: piece n of m, the bar, and the time left counting down between events', T, () => {
   const v = P.cardView({ id: 'a', label: 'Reply · p / t', text: 'x', kind: 'reply', piece: 3, pieces: 8, leftMs: 40000 })
   assert.deepEqual(v, { title: 'Reply · p / t', text: 'x', kind: 'reply', piece: 'piece 3 of 8', percent: 38, left: 'about 40 s left' })

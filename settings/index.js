@@ -181,7 +181,12 @@ function whenGroup(st, d) {
     pause,
     replies,
     row(inboxLabel, inboxHelp, groups),
-    row(calLabel, '"Standup in 2 minutes." Declined and all-day events are skipped.', [lead, ' minutes before'])
+    row(calLabel, '"Standup in 2 minutes." Declined and all-day events are skipped.', [lead, ' minutes before']),
+    row(
+      el('label', { class: 'cc-settings-label' }, el('input', { type: 'checkbox', checked: d.autopilot.on, onchange: (e) => change(['autopilot', 'on'], e.target.checked) }), ' Autopilot picks up a task'),
+      '"Autopilot is on it: Deploy failed on www." Said when Autopilot opens a Claude tab for an item; not for its quick actions (mark read). Needs the Autopilot plugin.',
+      el('span', { class: 'muted', text: 'on by default' })
+    )
   )
 }
 
