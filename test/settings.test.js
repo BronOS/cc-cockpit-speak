@@ -14,6 +14,7 @@ test('the defaults: Heart, Xenia, 1.05, Now, 2 minutes, translation off, not pau
   assert.equal(d.paused, false)
   assert.deepEqual(d.inbox, { on: true, groups: ['now'] })
   assert.deepEqual(d.calendar, { on: true, lead: 2 })
+  assert.deepEqual(d.autopilot, { on: true })
   assert.deepEqual(d.translate, { to: 'off', model: 'haiku', effort: 'default' })
   assert.deepEqual(S.check(d, { voices: VOICES }), { ok: true, value: d })
 })
@@ -58,10 +59,11 @@ test('normalize keeps the good fields and defaults the rest; garbage is the defa
   assert.deepEqual(S.normalize(undefined), S.defaults())
 })
 
-test('the announcer sees Pause all, the Inbox and the meetings settings only, as a copy', T, () => {
+test('the announcer sees Pause all, the Inbox, meetings and Autopilot settings only, as a copy', T, () => {
   const s = { ...S.defaults(), paused: true }
   const v = S.announcerView(s)
-  assert.deepEqual(v, { paused: true, inbox: { on: true, groups: ['now'] }, calendar: { on: true, lead: 2 } })
+  assert.deepEqual(v, { paused: true, inbox: { on: true, groups: ['now'] }, calendar: { on: true, lead: 2 }, autopilot: { on: true } })
+  assert.equal(S.announcerView({ ...s, autopilot: { on: false } }).autopilot.on, false)
   v.inbox.groups.push('rest')
   assert.deepEqual(s.inbox.groups, ['now'])
 })
@@ -73,4 +75,14 @@ test('load reads the store every time; a failing store is the defaults', T, asyn
   await S.save(app, { ...S.defaults(), paused: true })
   assert.equal((await S.load(app)).paused, true)
   assert.deepEqual(await S.load({ get: async () => { throw new Error('gone') } }), S.defaults())
+})
+
+test('the Autopilot switch: checked on a save, a bad stored value is on (the default)', T, () => {
+  const bad = (autopilot) => S.check({ ...S.defaults(), autopilot }, { voices: VOICES })
+  for (const v of [undefined, null, true, {}, { on: 'yes' }, { on: true, extra: 1 }]) assert.equal(bad(v).ok, false, JSON.stringify(v))
+  assert.match(bad({ on: 1 }).reason, /autopilot/)
+  assert.deepEqual(S.check({ ...S.defaults(), autopilot: { on: false } }, { voices: VOICES }).value.autopilot, { on: false })
+  assert.deepEqual(S.normalize({ autopilot: { on: false } }).autopilot, { on: false })
+  assert.deepEqual(S.normalize({ autopilot: 'off' }).autopilot, { on: true })
+  assert.deepEqual(S.normalize({ inbox: { on: false } }).autopilot, { on: true }, 'settings saved before the switch existed: on')
 })

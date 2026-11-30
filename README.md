@@ -25,6 +25,10 @@ it is.
   calendars are skipped. This needs the Calendar release that marks meetings; an older one counts every event. If the
   window opens late, the sentence says the real time ("started 3 minutes ago"). A meeting that started more than 5
   minutes ago is never announced.
+- **Autopilot picking up a task** (needs the Autopilot plugin with its autopilot service): when Autopilot opens a
+  Claude tab for an item, "Autopilot is on it: Deploy failed on www." On by default, with its own switch on the
+  settings page. Never said for Autopilot's quick actions that open no tab (mark read), nor for an open it was
+  refused. Its row in the Speak panel has Go to tab, to the tab Autopilot opened. Without Autopilot, nothing.
 - **One voice for the whole app.** Every window shares one voice process, so two windows never talk over each other,
   and an Inbox item or a meeting is announced once, however many windows are open.
 

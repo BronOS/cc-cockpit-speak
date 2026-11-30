@@ -64,6 +64,48 @@ test("a reply's label takes the project's name from the app when known, the fold
   }
 })
 
+test('Autopilot picking up a task is said with its tab; its row has Go to tab; one without a tab is dropped', T, async () => {
+  const rt = stubRuntime({}, { keepRecent: true })
+  const w = windowOf(rt, { ctx: { sessions: [tab('a'), tab('ap1', { title: 'deploy' })] } })
+  try {
+    await settle()
+    w.speak.sayAnnouncement({ key: 'ap:run1', kind: 'autopilot', text: 'Autopilot is on it: Deploy failed on www.', tabId: 'ap1' })
+    w.speak.sayAnnouncement({ key: 'ap:run2', kind: 'autopilot', text: 'Autopilot is on it: no tab.' })
+    w.speak.sayAnnouncement({ key: 'ap:run3', kind: 'autopilot', text: 'x', tabId: 'y'.repeat(101) })
+    await until(() => rt.says().length === 1)
+    await settle(20)
+    assert.equal(rt.says().length, 1)
+    const say = rt.says()[0]
+    assert.deepEqual([say.kind, say.key, say.tabId, say.label], ['autopilot', 'ap:run1', 'ap1', 'Autopilot is on it: Deploy failed on www.'])
+    const row = w.f.panelState().recent[0]
+    assert.deepEqual([row.kind, row.tabId, row.tab], ['autopilot', 'ap1', 'open'])
+    w.f.panel({ type: 'goto', id: row.id })
+    await until(() => w.f.focusCalls.length === 1)
+    assert.deepEqual(w.f.focusCalls, ['ap1'])
+    // an Inbox item or a meeting never carries a tab, even if handed one
+    w.speak.sayAnnouncement({ key: 'inbox:9', kind: 'inbox', text: 'Mail from Anna.', tabId: 'ap1' })
+    await until(() => rt.says().length === 2)
+    assert.equal(rt.says()[1].tabId, undefined)
+    assert.equal(w.f.panelState().recent[0].tab, null)
+  } finally {
+    w.speak.dispose()
+  }
+})
+
+test("the announcer's view carries the Autopilot switch; switched off it reads false", T, async () => {
+  const rt = stubRuntime()
+  let opts = null
+  const f = fakeCtx({ sessions: [tab('a')] })
+  await f.ctx.appStorage.set(SET.KEY, { ...SET.defaults(), autopilot: { on: false } })
+  const speak = createSpeak(f.ctx, { createRuntime: rt.createRuntime, createAnnouncer: (ctx, o) => ((opts = o), { dispose() {} }), voices: VOICES })
+  try {
+    await until(() => opts && opts.settings().autopilot.on === false)
+    assert.deepEqual(opts.settings().autopilot, { on: false })
+  } finally {
+    speak.dispose()
+  }
+})
+
 test('a reply, a mail and a meeting said in two windows show in both panels, newest first', T, async () => {
   const rt = stubRuntime({}, { keepRecent: true })
   const one = windowOf(rt)
