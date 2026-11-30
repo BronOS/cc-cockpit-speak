@@ -691,6 +691,7 @@ function createSpeak(ctx, deps = {}) {
     const onStale = () => run.abort()
     t.signal.addEventListener('abort', onStale, { once: true })
     let said = null // runtime.say's promise, once the item started
+    let over = false // the worker answered the item (played, replaced, stopped): nothing of it is left to stop
     let job = null
     // Hand-overs one at a time, in order: the first awaits stillWanted and starts the item, and an append must never
     // overtake it.
@@ -710,6 +711,7 @@ function createSpeak(ctx, deps = {}) {
       if (job) job.spoken() // the first-speech clock ran through the stop check above; it stops at the say
       said.then(
         (res) => {
+          over = true
           noteResult('reply', res)
           run.abort() // the item is over (said, replaced, stopped): nothing more of it is wanted
         },
@@ -755,8 +757,11 @@ function createSpeak(ctx, deps = {}) {
     if (said) {
       // A stale reply (a newer one, the tab's turn, a stop) is stopped where it is: ending it would have the worker
       // say all it got so far, the voice going on about the old reply. A finished or failed one ends with what it has.
-      if (cancelled) runtime.stop({ id })
-      else runtime.end(id)
+      // Only while the worker still has it: a Repeat plays under the same id (it replaced this one), and a stop by id
+      // after this one's end would stop the replay.
+      if (cancelled) {
+        if (!over) runtime.stop({ id })
+      } else runtime.end(id)
       replies.settle(tabId, t.gen)
       if (!r.ok && !cancelled) fail('translation: ' + r.reason + '; stopped reading there')
       return

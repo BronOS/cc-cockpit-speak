@@ -670,9 +670,12 @@ test("the tab's next turn while the translation streams: claude is killed, the i
     const id = s.rt.says()[0].id
     const t0 = Date.now()
     s.f.sessions([working('a'), waiting('b')])
-    await until(() => s.rt.stops().length === 2) // the 15 s stall bound is not what ended it
+    await until(() => s.f.logs.some(([, m]) => /translation #\d+ end: cancelled/.test(m))) // not the 15 s stall bound
     assert.ok(Date.now() - t0 < 2000)
-    assert.deepEqual(s.rt.stops(), [{ tabId: 'a' }, { id }])
+    await settle(20)
+    // The tab's stop ended the item at the worker: no second stop by its id (a Repeat may hold that id).
+    assert.deepEqual(s.rt.stops(), [{ tabId: 'a' }])
+    assert.deepEqual(s.rt.open(), [], 'the item is over: ' + id)
     assert.deepEqual(s.rt.ends(), [])
     assert.equal(s.speak.last.error, null)
   } finally {
@@ -688,10 +691,32 @@ test('a streamed item ended by the worker first (replaced, a Stop click) ends it
     await until(() => s.rt.open().length === 1)
     const id = s.rt.open()[0]
     s.rt.finish(id, 'stopped')
-    await until(() => s.rt.stops().some((o) => o.id === id))
+    await until(() => s.f.logs.some(([, m]) => /translation #\d+ end: cancelled/.test(m)))
+    await settle(20)
     assert.deepEqual(s.rt.ends(), [])
+    assert.deepEqual(s.rt.stops(), [], 'over at the worker already: no stop (a replay may hold its id)')
     assert.match(s.speak.last.result, /reply: stopped/)
     assert.equal(s.speak.last.error, null)
+  } finally {
+    s.done()
+  }
+})
+
+test('Repeat while the reply still streams: the replay (the row\'s id) survives the original\'s end, no stop by that id', T, async () => {
+  const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_MODE: 'stall' } })
+  try {
+    await saveSettings(s.f, RU)
+    s.f.reply(reply('a', 'First one. Second one.'))
+    await until(() => s.rt.open().length === 1)
+    const id = s.rt.open()[0]
+    // The worker plays the replay under the row's id and answers the original replaced.
+    s.rt.finish(id, 'replaced')
+    const ends = () => s.f.logs.map(([, m]) => m).filter((l) => /translation #\d+ end/.test(l))
+    await until(() => ends().length === 1)
+    await settle(20)
+    assert.ok(!s.rt.stops().some((o) => o.id === id), 'a stop by the row id would stop the replay')
+    assert.deepEqual(s.rt.ends(), [])
+    assert.match(ends()[0], /end: cancelled/)
   } finally {
     s.done()
   }
