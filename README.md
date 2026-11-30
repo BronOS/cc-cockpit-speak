@@ -15,12 +15,16 @@ it is.
   screen."
   The switch is yours alone. It is off in every new tab, and no plugin, hook, `ccc` command or guest can turn it on.
   The app hands Speak a reply's text only from tabs where the switch is on.
-- **New Inbox items** in the groups you pick (Now by default): "Mail from Anna: the contract is signed." Items already
-  read, done, snoozed or older than 15 minutes are never announced. At most 3 are announced a minute; the rest are
-  folded into "and N more in the Inbox."
-- **Upcoming meetings** from Google Calendar, a set number of minutes before they start (2 by default; 0 is "is
-  starting"). Only your own meetings are announced: declined and all-day events, focus time and out of office are
-  skipped.
+- **New Inbox items.** These need the Inbox plugin, with its inbox service. Each item in the groups you pick (Now by
+  default) is announced in one sentence, for example "Mail from Anna Petrova: the contract is signed." Items already
+  read, done, snoozed or older than 15 minutes are never announced, nor what was there when Inbox started. Each item
+  is said once, however many windows are open. At most 3 are said a minute; the rest become one "And N more in the
+  Inbox." when the minute is over.
+- **Upcoming meetings** from Google Calendar, N minutes before they start (2 by default; 0 is at the start): "Standup
+  in 2 minutes." Only your own meetings are announced: all-day, declined, focus time, out of office and other people's
+  calendars are skipped. This needs the Calendar release that marks meetings; an older one counts every event. If the
+  window opens late, the sentence says the real time ("started 3 minutes ago"). A meeting that started more than 5
+  minutes ago is never announced.
 - **One voice for the whole app.** Every window shares one voice process, so two windows never talk over each other,
   and an Inbox item or a meeting is announced once, however many windows are open.
 
@@ -39,7 +43,8 @@ Until the voices are installed, the tab menu's switch is greyed out with the rea
 
 All settings are app-wide and live on Speak's settings page:
 
-- **Voices:** the English voice (Heart by default) and the speed. Install Russian. Remove all.
+- **Voices:** the English voice (Heart by default) and the speed. The Russian voices change speed in five steps only,
+  and the nearest step is used. Install Russian. Remove all.
 - **When to speak:** Pause all, which silences everything at once; new Inbox items and their groups; upcoming
   meetings and how many minutes before.
 - **Translation:** off by default. Into Russian, with the model (Haiku, Sonnet, Opus) and the effort you pick, and the
@@ -58,7 +63,7 @@ cent and takes 3 to 8 seconds.
 ## `ccc speak`
 
 - `ccc speak status` shows the voices (installed, installing, ready or the error), the voice process, the player, what
-  is switched on and the last error.
+  is switched on and the last error. Add `--json` for the same facts as JSON.
 - `ccc speak stop` stops whatever is playing or waiting to be said, in every window.
 
 ## Platforms
@@ -86,5 +91,8 @@ cent and takes 3 to 8 seconds.
 
 ## Development
 
-`npm test` runs `node --test test/`. The tests use a fake `claude` (`test/fixtures/fake-claude`) and a stand-in for
+`npm test` runs `node --test test/`. For checks against the real app, `BRONOS_SPEAK_TEST=1` turns on two seams in
+the app's environment. `BRONOS_SPEAK_TEST_CLAUDE=<absolute path>` replaces the `claude` that translations run.
+`BRONOS_SPEAK_TEST_PLAYER=<dir>` makes the runtime write each piece as a WAV file instead of playing it. While either
+seam is on, `ccc speak status` and the settings page say "test mode". The tests use a fake `claude` (`test/fixtures/fake-claude`) and a stand-in for
 the voice runtime, and make no sound.

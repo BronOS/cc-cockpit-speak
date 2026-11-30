@@ -69,6 +69,14 @@ function createSpeak(ctx, deps = {}) {
   const pages = new Set()
   const last = { error: null, result: null }
   const serverMode = ctx.serverMode === true
+  // Test seams for checks against the real app (never on by default): with BRONOS_SPEAK_TEST=1, an absolute
+  // BRONOS_SPEAK_TEST_CLAUDE replaces the claude the translation runs (the runtime reads BRONOS_SPEAK_TEST_PLAYER).
+  // Speak's own switch, not the app's CC_COCKPIT_TEST: a plugin cannot tell a packaged app, and that flag promises
+  // never to be on in one. While either seam is honoured, ccc speak status and the page say "test mode".
+  const env = deps.env || process.env
+  const testOn = env.BRONOS_SPEAK_TEST === '1'
+  const testClaude = testOn && typeof env.BRONOS_SPEAK_TEST_CLAUDE === 'string' && env.BRONOS_SPEAK_TEST_CLAUDE.startsWith('/') ? env.BRONOS_SPEAK_TEST_CLAUDE : null
+  const testMode = testOn && (testClaude !== null || !!env.BRONOS_SPEAK_TEST_PLAYER)
   const hasToggles = typeof ctx.tabToggles === 'object' && ctx.tabToggles !== null
   const log = ctx.log || { info() {}, warn() {}, error() {} }
 
@@ -122,13 +130,14 @@ function createSpeak(ctx, deps = {}) {
         const p = CLI.parse(argv)
         if (p.error) return { stderr: p.error + '\n', code: 2 }
         if (p.cmd === 'help') return { stdout: CLI.HELP }
-        if (serverMode) return { stdout: CLI.statusText({ serverMode: true }) }
+        if (serverMode) return { stdout: p.json ? CLI.statusJson({ serverMode: true }) : CLI.statusText({ serverMode: true }) }
         if (p.cmd === 'stop') {
           await stopAll()
           return { stdout: 'Stopped what was playing or waiting to be said.\n' }
         }
         const s = await fresh()
-        return { stdout: CLI.statusText({ st: state() || { phase: 'error', error: NO_RUNTIME }, s, last, onTabs: replies.onCount() }) }
+        const facts = { st: state() || { phase: 'error', error: NO_RUNTIME }, s, last, onTabs: replies.onCount(), testMode }
+        return { stdout: p.json ? CLI.statusJson(facts) : CLI.statusText(facts) }
       })
     )
   }
@@ -162,6 +171,7 @@ function createSpeak(ctx, deps = {}) {
     return {
       type: 'state',
       serverMode,
+      testMode,
       settings: await fresh(),
       runtime: state(),
       voices: voices(),
@@ -315,7 +325,7 @@ function createSpeak(ctx, deps = {}) {
   // ---- what is said ----
 
   const spawn = deps.spawn || (ctx.processes && typeof ctx.processes.spawn === 'function' ? (argv, o) => ctx.processes.spawn(argv, o) : null)
-  const translator = spawn ? createTranslator({ spawn, cwd: ctx.appDataDir, ...(deps.translatorOptions || {}) }) : null
+  const translator = spawn ? createTranslator({ spawn, cwd: ctx.appDataDir, ...(testClaude ? { bin: testClaude } : {}), ...(deps.translatorOptions || {}) }) : null
 
   /** Work started at startedAt may still be said: not paused, and no stop (any window) since it started. */
   async function stillWanted(startedAt) {
@@ -487,7 +497,7 @@ function createSpeak(ctx, deps = {}) {
   const createAnnouncer = deps.createAnnouncer || (optional('./lib/announce') || {}).createAnnouncer
   if (typeof createAnnouncer === 'function') {
     try {
-      announcer = createAnnouncer(ctx, { settings: () => cached, ready: () => ready() && !cached.paused, say: sayAnnouncement })
+      announcer = createAnnouncer(ctx, { settings: () => SET.announcerView(cached), ready: () => ready() && !cached.paused, say: sayAnnouncement })
     } catch (e) {
       fail('announcements: ' + why(e))
     }

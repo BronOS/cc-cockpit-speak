@@ -117,7 +117,9 @@ function voicesGroup(st, d) {
       oninput: (e) => (out.textContent = Number(e.target.value).toFixed(2)),
       onchange: (e) => change(['speed'], Number(e.target.value)),
     })
-    cards.push(row('Speed', '1.0 is the voice\'s own pace.', [slider, out], 'speed'))
+    // Silero changes speed only in five steps (the worker takes the nearest), so say so where Russian is in use.
+    const russian = d.translate.to === 'ru'
+    cards.push(row('Speed', '1.0 is the voice\'s own pace.' + (russian ? ' Russian voices: five steps.' : ''), [slider, out], 'speed'))
     cards.push(row('Installed', v.ru ? 'English and Russian voices.' : 'English 0.5 GB. Russian voices: 1.0 GB more.', [v.ru ? null : btn('Install Russian', () => ccPanel.post({ type: 'install', russian: true })), removeButton()]))
     if (!v.player) cards.push(row('No sound player found', 'Install one: on Linux the package pulseaudio-utils (paplay) or alsa-utils (aplay).', null))
   }
@@ -210,6 +212,7 @@ function render() {
   if (page.fatal) return main.replaceChildren(el('p', { class: 'cc-empty', text: page.fatal }))
   const st = page.st
   if (!st) return main.replaceChildren(el('p', { class: 'muted', text: 'Loading…' }))
+  if (st.testMode) err.append(el('div', { class: 'cc-error-line', text: 'Test mode: BRONOS_SPEAK_TEST is set (a test claude or player is in use).' }))
   if (st.serverMode) return main.replaceChildren(el('p', { class: 'cc-empty', text: 'Speak works in the desktop app only: in server mode the speakers would be the server\'s.' }))
   const d = page.draft
   main.replaceChildren(

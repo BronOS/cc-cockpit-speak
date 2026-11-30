@@ -14,7 +14,7 @@ const VOICES = { en: [{ id: 'af_heart', label: 'Heart (US, female)' }, { id: 'bm
 const waiting = (tabId, on = true) => ({ tabId, status: 'waiting', toggles: on ? ['speak'] : [] })
 const working = (tabId, on = true) => ({ tabId, status: 'working', toggles: on ? ['speak'] : [] })
 
-function setup({ runtime = {}, ctx: ctxOpts = {}, env, translatorOptions, createAnnouncer, sessions } = {}) {
+function setup({ runtime = {}, ctx: ctxOpts = {}, env, translatorOptions, createAnnouncer, sessions, hostEnv = {} } = {}) {
   const f = fakeCtx({ sessions: sessions || [waiting('a'), waiting('b')], ...ctxOpts })
   const rt = stubRuntime(runtime)
   const procs = processes({ FAKE_CLAUDE_MODE: 'ok', ...(env || {}) })
@@ -25,7 +25,8 @@ function setup({ runtime = {}, ctx: ctxOpts = {}, env, translatorOptions, create
     createAnnouncer: createAnnouncer || (() => ({ dispose() {} })),
     voices: VOICES,
     spawn,
-    translatorOptions: { bin: FAKE, ...(translatorOptions || {}) },
+    env: hostEnv,
+    translatorOptions: hostEnv.BRONOS_SPEAK_TEST_CLAUDE ? translatorOptions : { bin: FAKE, ...(translatorOptions || {}) },
   })
   const done = () => (speak.dispose(), procs.killAll())
   return { f, rt, speak, spawned, done }
@@ -410,7 +411,7 @@ test('announcements: the announcer gets settings, ready and say; say reaches the
   try {
     await settle()
     assert.equal(typeof given.settings, 'function')
-    assert.equal(given.settings().inbox.groups[0], 'now')
+    assert.deepEqual(given.settings(), { paused: false, inbox: { on: true, groups: ['now'] }, calendar: { on: true, lead: 2 } })
     assert.equal(given.ready(), true)
     given.say({ key: 'ann:1', kind: 'inbox', text: 'Mail from Anna Petrova: the contract is signed.' })
     given.say({ key: 'ann:2', kind: 'reply', text: 'never' })
@@ -447,5 +448,35 @@ test('an app without tab toggles or onReply still loads', T, async () => {
     assert.ok(f.logs.some((l) => /no ctx.sessions.onReply/.test(l[1])))
   } finally {
     speak.dispose()
+  }
+})
+
+test('ccc speak status --json', T, async () => {
+  const s = setup({ runtime: { workerPid: 77, queueLength: 0 } })
+  try {
+    const j = JSON.parse((await s.f.ccc(['status', '--json'])).stdout)
+    assert.deepEqual([j.phase, j.workerPid, j.queueLength, j.testMode, j.lastError], ['ready', 77, 0, false, null])
+  } finally {
+    s.done()
+  }
+})
+
+test('the test claude seam is honoured only with BRONOS_SPEAK_TEST=1, and test mode is said', T, async () => {
+  const s = setup({ runtime: { voices: { en: true, ru: true } }, hostEnv: { BRONOS_SPEAK_TEST: '1', BRONOS_SPEAK_TEST_CLAUDE: FAKE } })
+  try {
+    await saveSettings(s.f, { translate: { to: 'ru', model: 'haiku', effort: 'default' } })
+    s.f.reply(reply('a', 'Hello.'))
+    await until(() => s.rt.says().length === 1)
+    assert.equal(s.rt.says()[0].text, 'RU(Hello.)')
+    assert.equal(s.spawned[0][0], FAKE)
+    assert.match((await s.f.ccc(['status'])).stdout, /TEST MODE/)
+  } finally {
+    s.done()
+  }
+  const off = setup({ hostEnv: { BRONOS_SPEAK_TEST_CLAUDE: FAKE } })
+  try {
+    assert.doesNotMatch((await off.f.ccc(['status'])).stdout, /TEST MODE/)
+  } finally {
+    off.done()
   }
 })

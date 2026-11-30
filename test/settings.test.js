@@ -58,6 +58,14 @@ test('normalize keeps the good fields and defaults the rest; garbage is the defa
   assert.deepEqual(S.normalize(undefined), S.defaults())
 })
 
+test('the announcer sees Pause all, the Inbox and the meetings settings only, as a copy', T, () => {
+  const s = { ...S.defaults(), paused: true }
+  const v = S.announcerView(s)
+  assert.deepEqual(v, { paused: true, inbox: { on: true, groups: ['now'] }, calendar: { on: true, lead: 2 } })
+  v.inbox.groups.push('rest')
+  assert.deepEqual(s.inbox.groups, ['now'])
+})
+
 test('load reads the store every time; a failing store is the defaults', T, async () => {
   const store = new Map()
   const app = { get: async (k) => store.get(k), set: async (k, v) => void store.set(k, v) }

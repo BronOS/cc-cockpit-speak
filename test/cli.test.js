@@ -1,7 +1,7 @@
 'use strict'
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { parse, statusText } = require('../lib/cli')
+const { parse, statusText, statusJson } = require('../lib/cli')
 const { defaults } = require('../lib/settings')
 
 const T = { timeout: 5000 }
@@ -9,6 +9,9 @@ const T = { timeout: 5000 }
 test('parse: status by default, stop, help, and nothing else', T, () => {
   assert.deepEqual(parse([]), { cmd: 'status' })
   assert.deepEqual(parse(['stop']), { cmd: 'stop' })
+  assert.deepEqual(parse(['status', '--json']), { cmd: 'status', json: true })
+  assert.deepEqual(parse(['--json']), { cmd: 'status', json: true })
+  assert.match(parse(['stop', '--json']).error, /too many/)
   assert.deepEqual(parse(['--help']), { cmd: 'help' })
   assert.match(parse(['play']).error, /unknown command: play/)
   assert.match(parse(['stop', 'now']).error, /too many/)
@@ -33,4 +36,18 @@ test('status while installing, missing, failed, unsupported and in server mode',
   assert.match(statusText({ st: { phase: 'missing', supported: false } }), /not supported on this computer/)
   assert.match(statusText({ st: {}, serverMode: true }), /desktop app only/)
   assert.match(statusText({ st: {} }), /Last error: +none/)
+})
+
+test('status --json: phase, voices, player, worker pid, queue length, the last error; test mode said', T, () => {
+  const st = { phase: 'ready', voices: { en: true, ru: false }, worker: 'up', workerPid: 4242, queueLength: 1, player: 'paplay' }
+  const j = JSON.parse(statusJson({ st, s: defaults(), last: { error: 'x' }, onTabs: 1, testMode: true }))
+  assert.equal(j.phase, 'ready')
+  assert.deepEqual(j.voices, { en: true, ru: false })
+  assert.equal(j.player, 'paplay')
+  assert.equal(j.workerPid, 4242)
+  assert.equal(j.queueLength, 1)
+  assert.equal(j.lastError, 'x')
+  assert.equal(j.testMode, true)
+  assert.equal(JSON.parse(statusJson({ st: {} })).workerPid, null)
+  assert.match(statusText({ st, s: defaults(), testMode: true }), /TEST MODE/)
 })
