@@ -709,7 +709,7 @@ def main(argv=None):
         voice = FakeVoice(args.fake_voice, tmp, ru=args.ru)
     else:
         voice = Voices(args.models, args.ru, tmp)
-    player = Player(json.loads(args.player))
+    player = Player([] if args.fake_voice is not None else json.loads(args.player))  # tests: no sound, ever
     server = Server(args, lambda send, broadcast: Queue(voice, player, send, broadcast, args.max_age,
                                                         fake_log=fake_log))
     accept, close = listen(args.socket)
