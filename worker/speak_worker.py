@@ -59,7 +59,16 @@ MAX_LABEL = 200
 SAMPLE_TEXT = {
     "en": "Hello. This is how I sound when I read Claude's replies to you.",
     "ru": "Привет. Так звучит мой голос, когда я читаю ответы Клода.",
+    "es": "Hola. Así sueno cuando te leo las respuestas de Claude.",
+    "fr": "Bonjour. Voici ma voix quand je te lis les réponses de Claude.",
+    "it": "Ciao. Ecco come suono quando ti leggo le risposte di Claude.",
+    "pt-br": "Olá. É assim que eu soo quando leio para você as respostas do Claude.",
+    "hi": "नमस्ते। क्लॉड के जवाब इसी आवाज़ में पढ़े जाएँगे।",
 }
+LANGS = tuple(SAMPLE_TEXT)  # the say's lang: the translation targets' codes (lib/pins.js LANGS, kept equal by a test)
+# Kokoro voices name their language by the id's first letter; the espeak-ng language each is said with.
+KOKORO_LANG = {"a": ("en", "en-us"), "b": ("en", "en-gb"), "e": ("es", "es"), "f": ("fr", "fr-fr"),
+               "i": ("it", "it"), "p": ("pt-br", "pt-br"), "h": ("hi", "hi")}
 # Silero's SSML takes a rate, but only in these steps ("80%" sounds like "slow", "120%" like "fast": measured on
 # v5_ru), so the person's speed is mapped to the nearest one.
 RU_RATES = ((0.85, "x-slow"), (0.95, "slow"), (1.1, "medium"), (1.3, "fast"))
@@ -69,7 +78,8 @@ RU_RATES = ((0.85, "x-slow"), (0.95, "slow"), (1.1, "medium"), (1.3, "fast"))
 
 def chunks(paragraphs, size=320):
     """Pieces for the voice: the first sentence alone so speech starts within about a second, then up to size chars."""
-    sentences = [b for p in paragraphs for x in re.split(r"(?<=[.!?])\s+", p) if x.strip() for b in bounded(x, size)]
+    sentences = [b for p in paragraphs for x in re.split(r"(?<=[.!?।])\s+", p) if x.strip()  # ।: Hindi's full stop
+                 for b in bounded(x, size)]
     if not sentences:
         return []
     out, cur = [sentences[0]], ""
@@ -117,8 +127,26 @@ def ru_rate(speed):
     return "x-fast"
 
 
-def kokoro_lang(voice):
-    return "en-gb" if voice.startswith("b") else "en-us"  # bf_/bm_ are the British voices
+def kokoro_lang(voice, lang):
+    """The espeak-ng language for a Kokoro voice of lang, or None when the voice is not one of lang's (a Spanish voice
+    reading English text, or a Japanese one, would mispronounce all of it)."""
+    entry = KOKORO_LANG.get(voice[:1])
+    if entry is None or voice[1:3] not in ("f_", "m_") or entry[0] != lang:
+        return None
+    return entry[1]
+
+
+def fit_level(samples, limit=0.98):
+    """Samples scaled down when their peak passes limit. Some Kokoro voices go past full scale (Italian if_sara and
+    Hindi hf_alpha and hm_psi reached 1.17 on plain sentences; no English voice passed 0.99), and the 16-bit file would
+    clip them into a crackle."""
+    peak = float(abs(samples).max()) if len(samples) else 0.0
+    return samples * (limit / peak) if peak > limit else samples
+
+
+def engine(lang):
+    """Which install says lang: Silero for Russian, Kokoro (the English install) for every other language."""
+    return "ru" if lang == "ru" else "en"
 
 
 # ---------- voices ----------
@@ -167,6 +195,7 @@ class Voices:
 
     def unavailable(self, lang):
         """Why lang cannot be said, or None."""
+        lang = engine(lang)
         if not self.available()[lang]:
             return "the Russian voices are not installed" if lang == "ru" else "the English voice is not installed"
         if lang in self.load_timed_out and not self.loaded[lang].is_set():
@@ -186,7 +215,11 @@ class Voices:
                                           put_yo=True)
             samples, rate = audio.numpy(), 48000
         else:
-            samples, rate = self.kokoro.create(text, voice=voice, speed=speed, lang=kokoro_lang(voice))
+            kl = kokoro_lang(voice, lang)
+            if kl is None:
+                raise ValueError("this voice does not speak this language")
+            samples, rate = self.kokoro.create(text, voice=voice, speed=speed, lang=kl)
+            samples = fit_level(samples)
         self.n += 1
         path = os.path.join(self.tmp, f"piece-{os.getpid()}-{self.n}.wav")
         soundfile.write(path, samples, rate)
@@ -207,7 +240,7 @@ class FakeVoice:
         pass
 
     def unavailable(self, lang):
-        return None if self.available()[lang] else "the Russian voices are not installed"
+        return None if self.available()[engine(lang)] else "the Russian voices are not installed"
 
     def synth(self, text, lang, voice, speed):
         if "UNSAYABLE" in text:
@@ -747,10 +780,12 @@ def valid_say(msg):
     kind = msg.get("kind")
     if kind not in KINDS + ("sample",):
         return "bad kind"
-    if msg.get("lang") not in ("en", "ru"):
+    if msg.get("lang") not in LANGS:
         return "bad lang"
     if not isinstance(msg.get("voice"), str) or not re.fullmatch(r"[a-z][a-z_]{1,31}", msg["voice"]):
         return "bad voice"
+    if msg["lang"] != "ru" and kokoro_lang(msg["voice"], msg["lang"]) is None:
+        return "bad voice"  # a voice of another language
     speed = msg.get("speed")
     if not isinstance(speed, (int, float)) or isinstance(speed, bool) or not 0.5 <= speed <= 2.0:
         return "bad speed"
