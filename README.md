@@ -118,19 +118,32 @@ written `</ text>`, so it cannot end the text early), and the run starts in Spea
 Before each run Speak checks that your `claude --help` lists every flag the run uses, and refuses to run when one is
 missing. The prompt asks for all of the text, from its first sentence to its last, ordinary words translated and
 every negation kept; the Russian one also says how the voice wants names (in Cyrillic) and each kind of number (in
-words). It was tested blind on 20 real replies.
+words). It was tested blind on 20 real replies. For a voice that reads only its own script (Russian, Hindi), a
+reminder follows the text: the answer must hold no Latin letter and no digit. For Russian, a sentence that still has
+one waits for a second, short call, the word map: it answers only how each such word is said, and Speak puts those
+spoken forms in place of exactly those words (a form in Latin letters, digits or of an odd length is not taken; when
+the call fails the sentence is said as it was, and the voice skips what it cannot read).
 
-- **Replies are read sentence by sentence** while their translation is written (`--output-format stream-json
-  --verbose --include-partial-messages`): the voice starts on the first translated sentence and goes on as the next
-  ones arrive.
-- **Before the first sentence:** if none comes within 30 seconds, or the translation fails, the original text is said
+- **Replies are translated in pieces and read sentence by sentence.** Claude thinks before its first word, longer the
+  longer the text (about 20 seconds on 2,200 characters), so a reply is cut into pieces: the first paragraph alone (with
+  the next ones while it is under 150 characters, up to 300), then paragraphs grouped up to 500 characters (a longer
+  one cut at sentence ends). Each piece is its own run, and the voice hears them in order: the first is read sentence
+  by sentence as it is written (`--output-format stream-json --verbose --include-partial-messages`), and a later one
+  goes as soon as every piece before it went. The `claude --help` check runs once per reply.
+- **At most four translations run at once** in a window, replies and announcements together; more wait their turn,
+  first come, first served. A newer reply from the tab, its next turn, a stop, Pause all and `ccc speak stop` end
+  every piece of the reply, running or waiting.
+- **Before the first sentence:** if none comes within 30 seconds, or the first piece fails, the original text is said
   by the English voice and the status says why.
-- **After reading began:** if the translation fails or no new text comes for 15 seconds, the reading stops there
-  (nothing more of that reply is said) and the status says why.
+- **After reading began:** a later piece that fails is tried once more; failing again, the reading stops where it
+  would have begun. The reading also stops when the voice has said all it got and the next piece gives nothing for
+  20 seconds; a piece still being written while the voice reads on is waited for (each piece fails after 60 seconds
+  with no new text). The status says why.
 - **Inbox items, meetings and Autopilot** are one sentence: translated whole, then said. One that fails or takes over
   30 seconds is said in English, with the reason in the status.
-- A translation that runs past three times the length of its source is cut at a sentence and ends with "the rest is
-  on screen" in that language.
+- A translation that runs past three times the length of its source (for a reply, each piece) is cut at a sentence
+  and ends with "the rest is on screen" in that language; the reply ends there.
+- The reply's row in Recent holds the whole translation, in order; Repeat says it again with no Claude call.
 
 Measured with Haiku on 2026-11-30: a short reply (about 100 characters) costs a few thousandths of a cent and its
 first sentence is said after 1 to 2 seconds. A reply of about 2,200 characters costs about a third of a cent, most of
@@ -145,8 +158,8 @@ and the rest within 5 seconds more, and one run was still thinking at 30 seconds
 - `speak.log` in the plugin's data folder records what happened to each item: said, queued, dropped and why, played,
   stopped, and when a reply read as its translation streams stopped taking text and why. It names items by id, kind, tab, the text's length and a hash of the announcement key: never the text, the
   label or the key itself. It is capped at 1 MB with one old file kept, and Remove deletes it. Translations are in the plugin's own log (`ccc plugin logs bronos.speak`): a start and
-  an end line each, with the model, the result and the time (for a reply, the time to its first sentence too), never
-  the text.
+  an end line each, with the model, the result and the time (for a reply, its number of pieces and the time to its
+  first sentence too), never the text.
 
 ## Platforms
 
@@ -186,8 +199,10 @@ and the rest within 5 seconds more, and one run was still thinking at 30 seconds
 
 `npm test` runs the plugin's tests (`node --test test/`); the worker's own tests are `npm run test:worker`
 (`python3 -m unittest discover -s worker`: Python 3.10+, a fake voice, no sound). `node
-scripts/translate-stream-check.js <file>...` runs the streamed translation against the real `claude` (Haiku into
-Russian by default) and prints when each sentence arrived.
+scripts/translate-stream-check.js <file>...` runs a reply's translation in pieces against the real `claude` (Haiku
+into Russian by default), as the host does, and prints when each sentence arrived, the first sound and the longest
+silent gap of a voice reading 14 characters a second, and the tokens (`--whole` translates in one run instead,
+`--runs N` repeats, `--quiet` leaves the text out).
 
 **Test mode** is for checks and never needed in normal use. A file `test-mode.json` in Speak's data folder
 (`<cockpit data>/plugin-data/_app/bronos.speak/`) holding `{ "recorder": true }` makes the voice process write each
