@@ -1,9 +1,9 @@
 # Speak (bronos.speak)
 
-A cc-cockpit plugin that reads Claude's replies aloud, and announces new Inbox items and upcoming meetings, with free
-voices that run on your computer: Kokoro for English (Apache 2.0) and Silero for Russian (CC BY-NC 4.0: personal,
-non-commercial use only). Optionally, Claude translates what is said into Russian first, while the text on screen stays as
-it is.
+A cc-cockpit plugin that reads Claude's replies aloud, and announces new Inbox items, upcoming meetings and the tasks
+Autopilot picks up, with free voices that run on your computer: Kokoro (Apache 2.0) for English, Spanish, French,
+Italian, Portuguese (Brazil) and Hindi, and Silero for Russian (CC BY-NC 4.0: personal, non-commercial use only).
+Optionally, Claude translates what is said into one of these languages first, while the text on screen stays as it is.
 
 ## What it does
 
@@ -19,12 +19,15 @@ it is.
   default) is announced in one sentence, for example "Mail from Anna Petrova: the contract is signed." Items already
   read, done, snoozed or older than 15 minutes are never announced, nor what was there when Inbox started. Each item
   is said once, however many windows are open. At most 3 are said a minute; the rest become one "And N more in the
-  Inbox." when the minute is over.
+  Inbox." when the minute is over, said by one open window. If that window is closed, paused or restarted then, the
+  count is not said; those items were already held back and are not said one by one either.
 - **Upcoming meetings** from Google Calendar, N minutes before they start (2 by default; 0 is at the start): "Standup
   in 2 minutes." Only your own meetings are announced: all-day, declined, focus time, out of office and other people's
   calendars are skipped. This needs the Calendar release that marks meetings; an older one counts every event. If the
   window opens late, the sentence says the real time ("started 3 minutes ago"). A meeting that started more than 5
-  minutes ago is never announced.
+  minutes ago is never announced. Speak reads Calendar's agenda: all of today (up to 100 events) and the first 20 of the
+  next 24 hours, so a busy shared calendar does not hide your meeting. A Calendar that does not answer within 10
+  seconds is asked again 15 seconds later.
 - **Autopilot picking up a task** (needs the Autopilot plugin with its autopilot service): when Autopilot opens a
   Claude tab for an item, "Autopilot is on it: Deploy failed on www." On by default, with its own switch on the
   settings page. Never said for Autopilot's quick actions that open no tab (mark read), nor for an open it was
@@ -35,8 +38,8 @@ it is.
 ## Install
 
 1. Install Speak from the marketplace and enable it in your projects.
-2. Open **Settings › Plugins › Speak** and click **Install** (about 0.5 GB for English; **Install Russian** adds about
-   1 GB). Nothing goes into your system, and no admin rights are needed. **Remove all** deletes everything the install
+2. Open **Settings › Plugins › Speak** and click **Install** (about 0.5 GB: English and the other Kokoro languages;
+   Russian, once you pick it under Translation, adds about 1 GB). Nothing goes into your system, and no admin rights are needed. **Remove all** deletes everything the install
    made. What gets installed is listed below.
 3. Pick a voice and listen to it with **Play**, set the speed, then switch a tab on from its menu.
 
@@ -49,8 +52,10 @@ Everything runs on this computer. Install puts all of it in the plugin's own fol
 
 - uv 0.13.10 (the installer), a private Python 3.12.16, and the voice packages, each pinned by version and SHA-256
   (`worker/requirements-*.txt`, made from the `.in` files beside them; `lib/pins.js` says how and from where);
-- English: Kokoro v1.0 (Apache 2.0), about 0.5 GB; Russian: Silero v5_ru on PyTorch (CPU build on Linux), about
-  1 GB more. Silero's licence is CC BY-NC 4.0: free for personal, non-commercial use.
+- English, Spanish, French, Italian, Portuguese (Brazil) and Hindi: Kokoro v1.0 (Apache 2.0), about 0.5 GB, one
+  install for all of them (its voices file holds every language);
+- Russian, only when you pick it under Translation: Silero v5_ru on PyTorch (CPU build on Linux), about 1 GB more.
+  Silero's licence is CC BY-NC 4.0: free for personal, non-commercial use.
 
 Remove deletes all of it. Every model file is checked by SHA-256 while it downloads; a mismatch stops the install
 and names the file.
@@ -58,19 +63,23 @@ and names the file.
 One voice process serves every window, so windows never talk over each other. It runs while the window that started
 it is open; when that window closes, what was being read stops, and the next window starts a new one.
 
-onnxruntime's telemetry is switched off (`ORT_DISABLE_TELEMETRY`); nothing is sent or written outside the plugin's
-folder.
+onnxruntime's telemetry is switched off (`ORT_DISABLE_TELEMETRY`); nothing is sent anywhere. Everything is written
+in the plugin's folder, except the voice socket of a data folder whose path is too long for one (past 103 bytes): it
+then goes in a private folder of its own in the temp dir, which Remove deletes.
 
 ## Settings
 
 All settings are app-wide and live on Speak's settings page:
 
 - **Voices:** the English voice (Heart by default) and the speed. The Russian voices change speed in five steps only,
-  and the nearest step is used. Install Russian. Remove all.
+  and the nearest step is used. Remove all.
 - **When to speak:** Pause all, which silences everything at once; new Inbox items and their groups; upcoming
-  meetings and how many minutes before.
-- **Translation:** off by default. Into Russian, with the model (Haiku, Sonnet, Opus) and the effort you pick, and the
-  Russian voice (Xenia by default). Russian becomes available once the Russian voices are installed.
+  meetings and how many minutes before; Autopilot picking up a task (on by default).
+- **Translation:** off by default. **Translate into** English, Russian, Spanish, French, Italian, Portuguese (Brazil) or
+  Hindi, with the model (Haiku, Sonnet, Opus) and the effort you pick. Under it is the voice of the language you
+  picked, with Play. The Kokoro languages come with the English install. Russian has its own install (Silero, 1 GB),
+  offered on its row once you pick it; until it is installed, the original text is spoken. Settings saved before the
+  languages were a choice keep their Russian pick and voices.
 
 ## The Speak panel
 
@@ -81,7 +90,7 @@ speak-team"), and an Inbox item or a meeting by its sentence.
 - **What is playing** is on top, with how far along it is and about how long is left. **Stop** stops that item
   only; the next one in the queue plays.
 - **Repeat** on a row says it again exactly as it was said, on this computer's speakers. A translated reply is
-  repeated in Russian with no new Claude call. Repeat works while Pause all is on: you asked for it.
+  repeated in its language with no new Claude call. Repeat works while Pause all is on: you asked for it.
 - **Go to tab** (the arrow, on the card and on each reply's row) selects the Claude tab the reply came from, in
   whichever window it is, and brings that window to the front. The reading goes on; your next prompt there stops it,
   as always. A tab closed since shows the arrow greyed out ("This tab is closed"). Inbox items and meetings have no
@@ -92,16 +101,19 @@ speak-team"), and an Inbox item or a meeting by its sentence.
 
 The list lives only in the memory of Speak's voice process: never on disk, in a log or in the plugin's storage. It is
 gone when that process stops, for example when the window that started it closes. Repeat plays that copy again on
-this computer's speakers; a translated reply replays the Russian without a new translation.
+this computer's speakers; a translated reply replays the translation without a new one.
 
 ## Translation
 
-When translation is on, everything Speak says is translated first: replies, Inbox items and meetings. The translation
+When translation is on, everything Speak says is translated first, into the language you picked: replies, Inbox items,
+meetings and Autopilot. English is a choice too, for replies written in another language. The translation
 runs on your own Claude login: `claude -p` with no tools, no MCP servers and none of your hooks, plugins, skills or
 CLAUDE.md (`--safe-mode --restricted --strict-mcp-config --tools "" --permission-prompts none`). The text goes on
 stdin, and the run starts in Speak's own folder, never your project. Before each run Speak checks that your
 `claude --help` lists every one of these flags, and refuses to run when one is missing. If a translation fails or
-takes over 30 seconds, the English text is said and the status says why. With Haiku, a reply costs about a tenth of a
+takes over 30 seconds, the original text is said by the English voice and the status says why. A translation that
+runs past three times the length of its source is cut at a sentence and ends with "the rest is on screen" in that
+language. With Haiku, a reply costs about a tenth of a
 cent and takes 3 to 8 seconds.
 
 ## `ccc speak`
@@ -110,8 +122,8 @@ cent and takes 3 to 8 seconds.
   is switched on and the last error. Add `--json` for the same facts as JSON.
 - `ccc speak stop` stops whatever is playing or waiting to be said, in every window.
 - `speak.log` in the plugin's data folder records what happened to each item: said, queued, dropped and why, played,
-  stopped. It names items by id, kind, tab, length and a hash, never the text. It is capped at 1 MB with one old file
-  kept, and Remove deletes it. Translations are in the plugin's own log (`ccc plugin logs bronos.speak`): a start and
+  stopped. It names items by id, kind, tab, the text's length and a hash of the announcement key: never the text, the
+  label or the key itself. It is capped at 1 MB with one old file kept, and Remove deletes it. Translations are in the plugin's own log (`ccc plugin logs bronos.speak`): a start and
   an end line each, with the model, the result and the time, never the text.
 
 ## Platforms
@@ -131,10 +143,14 @@ cent and takes 3 to 8 seconds.
   the desktop computer.
 - **Closing the voice's window.** When the window that started the voice process closes, the sound stops; the next
   window starts the voice again.
+- **A crash of the voice process.** While it restarts, replies and announcements that come in are not said; the
+  error shows in the Speak panel and on the settings page.
 - **Very large replies.** A reply whose Stop payload is over 1 MiB reaches the plugin as nothing, and is not read.
 - **Russian words with translation off.** The English voice cannot read Cyrillic, so with translation off a Russian
-  name or subject (in a reply, a mail or a meeting) is said as "the Russian words". Switch translation to Russian to
-  hear it.
+  name or subject (in a reply, a mail or a meeting) is said as "the Russian words". Pick Russian or English under
+  Translate into to hear it.
+- **The other Kokoro languages sound less natural** than the English voices (Kokoro was trained mostly on English):
+  listen with Play before you pick one.
 - **Proxies.** The install's downloads ignore an HTTPS proxy.
 - **Windows (untested).** A sentence already handed to the player may finish after its window closes.
 

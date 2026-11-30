@@ -52,6 +52,13 @@ test('panel rows: a reply shows the start of what was said, an announcement its 
   assert.equal(P.timeText(0), '')
 })
 
+test('a row said in another language than English keeps its language and shows it as a badge', T, () => {
+  assert.equal(R.item({ id: 'a', kind: 'reply', text: 't', lang: 'pt-br' }).lang, 'pt-br')
+  assert.equal(R.item({ id: 'a', kind: 'reply', text: 't', lang: 'de' }).lang, 'en')
+  assert.equal(P.rowView({ kind: 'reply', label: 'x', text: 't', lang: 'es', at: 0 }, 'UTC').badge, 'es')
+  assert.equal(P.rowView({ kind: 'reply', label: 'x', text: 't', lang: 'en', at: 0 }, 'UTC').badge, null)
+})
+
 test('an Autopilot row: its sentence, "Autopilot" and the time', T, () => {
   const at = Date.UTC(2026, 10, 29, 11, 2)
   assert.deepEqual(P.rowView({ kind: 'autopilot', label: 'Autopilot is on it: Deploy failed on www.', text: 'x', lang: 'en', at }, 'UTC'), { title: 'Autopilot is on it: Deploy failed on www.', badge: null, meta: 'Autopilot · 11:02' })

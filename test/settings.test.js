@@ -8,8 +8,8 @@ const VOICES = { en: [{ id: 'af_heart' }, { id: 'bm_george' }], ru: [{ id: 'xeni
 
 test('the defaults: Heart, Xenia, 1.05, Now, 2 minutes, translation off, not paused', T, () => {
   const d = S.defaults()
-  assert.equal(d.enVoice, 'af_heart')
-  assert.equal(d.ruVoice, 'xenia')
+  assert.equal(d.voices.en, 'af_heart')
+  assert.equal(d.voices.ru, 'xenia')
   assert.equal(d.speed, 1.05)
   assert.equal(d.paused, false)
   assert.deepEqual(d.inbox, { on: true, groups: ['now'] })
@@ -21,8 +21,12 @@ test('the defaults: Heart, Xenia, 1.05, Now, 2 minutes, translation off, not pau
 
 test('check refuses each bad field with a reason', T, () => {
   const bad = (patch) => S.check({ ...S.defaults(), ...patch }, { voices: VOICES })
-  assert.match(bad({ enVoice: 'af_nobody' }).reason, /English voice/)
-  assert.match(bad({ ruVoice: '../x' }).reason, /Russian voice/)
+  const v = (patch) => bad({ voices: { ...S.defaults().voices, ...patch } })
+  assert.match(v({ en: 'af_nobody' }).reason, /English voice/)
+  assert.match(v({ ru: '../x' }).reason, /Russian voice/)
+  assert.match(v({ ru: 'af_heart' }).reason, /Russian voice/, "another language's voice")
+  assert.match(v({ de: 'x' }).reason, /one voice id per language/)
+  assert.match(bad({ voices: null }).reason, /voices/)
   assert.match(bad({ speed: 2 }).reason, /speed/)
   assert.match(bad({ speed: 'fast' }).reason, /speed/)
   assert.match(bad({ paused: 1 }).reason, /paused/)
@@ -45,12 +49,12 @@ test('the speed is kept on its 0.05 grid', T, () => {
 })
 
 test('without a voice list any well-formed id passes (the runtime not up yet)', T, () => {
-  assert.equal(S.check({ ...S.defaults(), enVoice: 'bf_emma' }).ok, true)
+  assert.equal(S.check({ ...S.defaults(), voices: { en: 'bf_emma', es: 'ef_dora' } }).ok, true)
 })
 
 test('normalize keeps the good fields and defaults the rest; garbage is the defaults', T, () => {
-  const n = S.normalize({ enVoice: 'bm_george', speed: 9, paused: true, inbox: { groups: ['rest'] }, translate: { to: 'ru', model: 'nope' } }, { voices: VOICES })
-  assert.equal(n.enVoice, 'bm_george')
+  const n = S.normalize({ voices: { en: 'bm_george' }, speed: 9, paused: true, inbox: { groups: ['rest'] }, translate: { to: 'ru', model: 'nope' } }, { voices: VOICES })
+  assert.equal(n.voices.en, 'bm_george')
   assert.equal(n.speed, 1.05)
   assert.equal(n.paused, true)
   assert.deepEqual(n.inbox, { on: true, groups: ['rest'] })
@@ -85,4 +89,20 @@ test('the Autopilot switch: checked on a save, a bad stored value is on (the def
   assert.deepEqual(S.normalize({ autopilot: { on: false } }).autopilot, { on: false })
   assert.deepEqual(S.normalize({ autopilot: 'off' }).autopilot, { on: true })
   assert.deepEqual(S.normalize({ inbox: { on: false } }).autopilot, { on: true }, 'settings saved before the switch existed: on')
+})
+
+test('the languages: Off and the seven, a saved Russian or Off still valid', T, () => {
+  assert.deepEqual(S.TRANSLATE_TO, ['off', 'en', 'ru', 'es', 'fr', 'it', 'pt-br', 'hi'])
+  for (const to of S.TRANSLATE_TO) assert.equal(S.check({ ...S.defaults(), translate: { to, model: 'haiku', effort: 'default' } }, { voices: VOICES }).ok, true, to)
+})
+
+test('an old record: enVoice and ruVoice become voices.en and voices.ru; voices wins where both are there', T, () => {
+  const old = { enVoice: 'bm_george', ruVoice: 'aidar', speed: 1.1, paused: false, inbox: { on: true, groups: ['now'] }, calendar: { on: true, lead: 2 }, translate: { to: 'ru', model: 'haiku', effort: 'default' } }
+  const n = S.normalize(old, { voices: VOICES })
+  assert.equal(n.voices.en, 'bm_george')
+  assert.equal(n.voices.ru, 'aidar')
+  assert.equal(n.translate.to, 'ru')
+  assert.equal(S.check(n, { voices: VOICES }).ok, true, 'the migrated record saves as it is')
+  assert.equal(S.normalize({ ...old, voices: { en: 'af_heart' } }, { voices: VOICES }).voices.en, 'af_heart')
+  assert.equal(S.normalize({ ...old, ruVoice: 'nobody' }, { voices: VOICES }).voices.ru, 'xenia')
 })

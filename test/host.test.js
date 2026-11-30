@@ -10,7 +10,7 @@ const { processes } = require('./helpers/processes')
 
 const T = { timeout: 10000 }
 const FAKE = path.join(__dirname, 'fixtures', 'fake-claude')
-const VOICES = { en: [{ id: 'af_heart', label: 'Heart (US, female)' }, { id: 'bm_george', label: 'George (British, male)' }], ru: [{ id: 'xenia', label: 'Xenia (female)' }] }
+const VOICES = { en: [{ id: 'af_heart', label: 'Heart (US, female)' }, { id: 'bm_george', label: 'George (British, male)' }], ru: [{ id: 'xenia', label: 'Xenia (female)' }, { id: 'aidar', label: 'Aidar (male)' }], es: [{ id: 'ef_dora', label: 'Dora (female)' }, { id: 'em_alex', label: 'Alex (male)' }] }
 const waiting = (tabId, on = true) => ({ tabId, status: 'waiting', toggles: on ? ['speak'] : [] })
 const working = (tabId, on = true) => ({ tabId, status: 'working', toggles: on ? ['speak'] : [] })
 
@@ -143,6 +143,70 @@ test('with translation on, the reply is said in Russian with the Russian voice',
   }
 })
 
+test('Spanish picked: the reply is translated into Spanish and said by the Spanish voice; no Russian install needed', T, async () => {
+  const s = setup({ runtime: { voices: { en: true, ru: false } } })
+  try {
+    await saveSettings(s.f, { voices: { ...SET.defaults().voices, es: 'em_alex' }, translate: { to: 'es', model: 'haiku', effort: 'default' } })
+    s.f.reply(reply('a', 'Hello there.'))
+    await until(() => s.rt.says().length === 1)
+    const say = s.rt.says()[0]
+    assert.deepEqual([say.text, say.lang, say.voice], ['RU(Hello there.)', 'es', 'em_alex'])
+    const run = s.spawned.find((a) => a.includes('-p'))
+    assert.match(run[run.indexOf('--system-prompt') + 1], /^You translate text into Spanish for a Spanish voice/)
+  } finally {
+    s.done()
+  }
+})
+
+test('Russian may be picked before it is installed: the save is kept, the original text is spoken until then', T, async () => {
+  const s = setup({ runtime: { voices: { en: true, ru: false } } })
+  try {
+    const p = s.f.openPage()
+    const next = { ...SET.defaults(), translate: { to: 'ru', model: 'haiku', effort: 'default' } }
+    p.send({ type: 'save', settings: next })
+    await until(() => p.posted.some((m) => m.type === 'saved'))
+    assert.deepEqual(await s.f.ctx.appStorage.get(SET.KEY), next)
+    s.f.reply(reply('a', 'Hello there.'))
+    await until(() => s.rt.says().length === 1)
+    assert.deepEqual([s.rt.says()[0].text, s.rt.says()[0].lang], ['Hello there.', 'en'])
+    assert.match(s.speak.last.error, /the Russian voices are not installed; spoke the original text/)
+    assert.equal(s.spawned.length, 0)
+  } finally {
+    s.done()
+  }
+})
+
+test('an old settings record (enVoice, ruVoice, Russian) keeps working', T, async () => {
+  const s = setup({ runtime: { voices: { en: true, ru: true } } })
+  try {
+    await s.f.ctx.appStorage.set(SET.KEY, { enVoice: 'bm_george', ruVoice: 'aidar', speed: 1.1, paused: false, inbox: { on: true, groups: ['now'] }, calendar: { on: true, lead: 2 }, translate: { to: 'ru', model: 'haiku', effort: 'default' } })
+    s.f.reply(reply('a', 'Hello there.'))
+    await until(() => s.rt.says().length === 1)
+    assert.deepEqual([s.rt.says()[0].lang, s.rt.says()[0].voice, s.rt.says()[0].speed], ['ru', 'aidar', 1.1])
+  } finally {
+    s.done()
+  }
+})
+
+test('Play: a Kokoro language needs only the English install; Russian needs its own', T, async () => {
+  const s = setup({ runtime: { voices: { en: true, ru: false } } })
+  try {
+    const p = s.f.openPage()
+    await until(() => p.posted.some((m) => m.type === 'state'))
+    const st = p.posted.find((m) => m.type === 'state')
+    assert.deepEqual(st.languages.map((l) => l.code), ['en', 'ru', 'es', 'fr', 'it', 'pt-br', 'hi'])
+    assert.deepEqual(st.languages.filter((l) => l.ownInstall).map((l) => l.code), ['ru'])
+    p.send({ type: 'play', lang: 'es', voice: 'ef_dora', speed: 1 })
+    await until(() => p.posted.some((m) => m.type === 'played'))
+    assert.deepEqual(s.rt.calls.find((c) => c[0] === 'sample')[1], { lang: 'es', voice: 'ef_dora', speed: 1 })
+    p.send({ type: 'play', lang: 'ru', voice: 'xenia', speed: 1 })
+    await until(() => p.posted.some((m) => m.type === 'refused'))
+    assert.match(p.posted.find((m) => m.type === 'refused').reason, /Install the Russian voices first/)
+  } finally {
+    s.done()
+  }
+})
+
 test('a claude that hangs past the timeout gives the English text and a status reason', T, async () => {
   const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_MODE: 'hang' }, translatorOptions: { timeoutMs: 300 } })
   try {
@@ -150,7 +214,7 @@ test('a claude that hangs past the timeout gives the English text and a status r
     s.f.reply(reply('a', 'Hello there.'))
     await until(() => s.rt.says().length === 1)
     assert.deepEqual([s.rt.says()[0].text, s.rt.says()[0].lang], ['Hello there.', 'en'])
-    assert.match(s.speak.last.error, /translation: the translation took over 0\.3 s; spoke English/)
+    assert.match(s.speak.last.error, /translation: the translation took over 0\.3 s; spoke the original text/)
     const out = await s.f.ccc(['status'])
     assert.match(out.stdout, /Last error: +translation: the translation took over/)
   } finally {
@@ -327,7 +391,8 @@ test('the settings page posts only validated messages', T, async () => {
       'x',
       { type: 'nope' },
       { type: 'save', settings: { ...SET.defaults(), speed: 5 } },
-      { type: 'save', settings: { ...SET.defaults(), translate: { to: 'ru', model: 'haiku', effort: 'default' } } },
+      { type: 'save', settings: { ...SET.defaults(), translate: { to: 'de', model: 'haiku', effort: 'default' } } },
+      { type: 'save', settings: { ...SET.defaults(), voices: { ...SET.defaults().voices, es: 'af_heart' } } },
       { type: 'play', lang: 'en', voice: 'nobody', speed: 1 },
       { type: 'play', lang: 'ru', voice: 'xenia', speed: 1 },
       { type: 'play', lang: 'de', voice: 'af_heart', speed: 1 },
@@ -378,7 +443,7 @@ test('a save is stored whole and read back by every use', T, async () => {
   const s = setup()
   try {
     const p = s.f.openPage()
-    const next = { ...SET.defaults(), enVoice: 'bm_george', speed: 1.2 }
+    const next = { ...SET.defaults(), voices: { ...SET.defaults().voices, en: 'bm_george' }, speed: 1.2 }
     p.send({ type: 'save', settings: next })
     await until(() => p.posted.some((m) => m.type === 'saved'))
     assert.deepEqual(await s.f.ctx.appStorage.get(SET.KEY), next)

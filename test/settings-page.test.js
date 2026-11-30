@@ -16,6 +16,10 @@ test('the install box follows the runtime state', T, () => {
   assert.equal(i.percent, 54)
   assert.equal(L.installView({ phase: 'installing', installing: null }).percent, null)
   assert.equal(L.installView({ phase: 'error', error: 'checksum' }).error, 'checksum')
+  // An install that failed (maybe at its first step) is not "the voices stopped": those were never there.
+  assert.equal(L.installView({ phase: 'error', error: 'checksum', voices: { en: false, ru: false } }).title, 'The install did not finish')
+  assert.equal(L.installView({ phase: 'error', error: 'checksum' }).title, 'The install did not finish')
+  assert.equal(L.installView({ phase: 'error', error: 'no player', voices: { en: true, ru: false } }).title, 'The voices stopped')
   const r = L.installView({ phase: 'ready', voices: { en: true, ru: true }, worker: 'up', player: 'afplay' })
   assert.deepEqual([r.mode, r.chip.label, r.ru, r.player], ['ready', 'Ready', true, 'afplay'])
   assert.equal(L.installView({ phase: 'ready', voices: { en: false } }).mode, 'missing')

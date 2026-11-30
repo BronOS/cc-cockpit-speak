@@ -28,6 +28,12 @@ test('status prints the runtime state and the last error', T, () => {
   assert.match(out, /Last error: +translation: the translation took over 30 s/)
 })
 
+test('status names the picked language', T, () => {
+  const st = { phase: 'ready', voices: { en: true, ru: false }, worker: 'up', player: 'afplay', supported: true }
+  const s = { ...defaults(), translate: { to: 'pt-br', model: 'haiku', effort: 'low' } }
+  assert.match(statusText({ st, s }), /Translation: +into Portuguese \(Brazil\) with haiku, effort low/)
+})
+
 test('status while installing, missing, failed, unsupported and in server mode', T, () => {
   const inst = statusText({ st: { phase: 'installing', installing: { lang: 'en', step: 'Kokoro model', done: 182, total: 337 } } })
   assert.match(inst, /installing English: Kokoro model \(182 of 337\)/)
