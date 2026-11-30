@@ -370,6 +370,39 @@ class Checks(unittest.TestCase):
             self.assertIsNotNone(w.valid_say({**ok, **bad}), bad)
 
 
+class SlowReader(unittest.TestCase):
+    def test_a_reader_past_the_cap_is_dropped_and_its_thread_ends(self):
+        with tempfile.TemporaryDirectory() as d:
+            q = None
+            old = w.OUT_MAX
+            w.OUT_MAX = 64 * 1024
+            try:
+                import types
+                server = w.Server(types.SimpleNamespace(record=None), lambda send, broadcast: w.Queue(w.FakeVoice(0.01, d), w.Player([]), send, broadcast))
+                q = server.queue
+                ours, theirs = socket.socketpair()
+                theirs.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                conn = w.SocketConn(ours)
+                reader = threading.Thread(target=server.serve_conn, args=(conn,), daemon=True)
+                reader.start()
+                theirs.sendall(b'{"op":"hello","protocol":1}\n')
+                until(lambda: conn.hello, "hello")
+                for _ in range(40):  # never read by theirs
+                    server.broadcast({"op": "recent", "list": [{"text": "x" * 4000}]})
+                until(lambda: conn.dead, "dropped past the cap")
+                reader.join(DEADLINE)
+                self.assertFalse(reader.is_alive(), "the reader thread still blocked in recv")
+                theirs.settimeout(DEADLINE)
+                end = time.monotonic() + DEADLINE
+                while theirs.recv(65536):  # what was sent before the drop, then the end
+                    self.assertLess(time.monotonic(), end)
+                theirs.close()
+            finally:
+                w.OUT_MAX = old
+                if q:
+                    q.close()
+
+
 class Process(unittest.TestCase):
     """The real process: the lock, the socket, two clients, quit."""
 

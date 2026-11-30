@@ -830,6 +830,12 @@ class SocketConn(Outbox):
         self.sock.sendall(data)
 
     def close(self):
+        # shutdown first: on Linux close() alone does not wake a thread blocked in recv or sendall on this socket,
+        # so a dropped reader would live on (its says played, their answers discarded).
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         try:
             self.sock.close()
         except OSError:

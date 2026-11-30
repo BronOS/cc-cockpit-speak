@@ -535,3 +535,55 @@ test('the backoff measures with the injected clock', { skip, timeout: 20000 }, a
     rt.close()
   }
 })
+
+test("test mode in two windows: a spawn that loses the lock leaves the live worker's recordings alone", { skip, timeout: 30000 }, async () => {
+  const { w, L, appDataDir, store, close } = windows(2)
+  fs.writeFileSync(path.join(appDataDir, 'test-mode.json'), '{"recorder": true}')
+  const rec = path.join(appDataDir, 'test-recordings')
+  let third = null
+  try {
+    await until(() => w.every((x) => x.rt.state().worker === 'up' && x.rt.state().testMode), 'both up, recording')
+    // The switch was written after the start: the first worker goes and a recording one takes over.
+    await until(() => w.flatMap((x) => x.ctx.processes.spawned).length >= 2 && w.every((x) => x.rt.state().worker === 'up'), 'a recording worker')
+    const r = await Promise.all([w[0].rt.say(reply('a', 'One.', 't1')), w[1].rt.say(reply('b', 'Two.', 't2'))])
+    assert.deepEqual(r.map((x) => x.result), ['played', 'played'])
+    const before = fs.readdirSync(rec).sort()
+    assert.equal(before.length, 2)
+    // A third window that cannot reach the socket starts its own worker, which loses the lock.
+    const sockAside = L.socket + '.aside'
+    fs.renameSync(L.socket, sockAside)
+    const ctx3 = makeCtx({ appDataDir, store })
+    third = createRuntime(ctx3, {}, { facts: FACTS, python: PYTHON, workerArgs: ['--fake-voice', '0.01'], timings: T, playerExists: () => true })
+    await until(() => ctx3.processes.spawned.length > 0 && ctx3.processes.spawned[0].exited, 'the third spawn exits')
+    const code = await new Promise((resolve) => ctx3.processes.spawned[0].onExit((e) => resolve(e.code)))
+    assert.equal(code, 75, 'it lost the lock')
+    fs.renameSync(sockAside, L.socket)
+    await until(() => third.state().worker === 'up', 'the third window connects')
+    assert.deepEqual(fs.readdirSync(rec).sort(), before)
+    assert.equal([...w, { ctx: ctx3 }].flatMap((x) => x.ctx.processes.spawned).filter((p) => !p.exited).length, 1)
+  } finally {
+    if (third) third.close()
+    close()
+  }
+})
+
+test('the test switch flipping is a clean stop: no error and no backoff, with the app\'s timings', { skip, timeout: 30000 }, async () => {
+  const { w, appDataDir, close } = windows(1, { timings: { earlyDeath: 30000, backoffMin: 1000, backoffMax: 60000 } })
+  const rt = w[0].rt
+  const sw = path.join(appDataDir, 'test-mode.json')
+  try {
+    await until(() => rt.state().worker === 'up', 'up')
+    for (let i = 0; i < 3; i++) {
+      const n = w[0].ctx.processes.spawned.length
+      const states = w[0].events.states.length
+      if (i % 2 === 0) fs.writeFileSync(sw, '{"recorder": true}')
+      else fs.rmSync(sw)
+      const t0 = Date.now()
+      await until(() => w[0].ctx.processes.spawned.length > n && rt.state().worker === 'up', `flip ${i}`)
+      assert.ok(Date.now() - t0 < 900, `flip ${i} restarted at once (${Date.now() - t0} ms)`)
+      assert.ok(w[0].events.states.slice(states).every((st) => st.phase !== 'error'), 'never an error state')
+    }
+  } finally {
+    close()
+  }
+})
