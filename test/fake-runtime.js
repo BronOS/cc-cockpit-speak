@@ -9,6 +9,7 @@
 //   fake.setRecent([{ id, kind, label, text, lang, at, result? }])   // the list recent() returns; calls onRecent
 //   fake.repeatResult                             // what repeat(id) of a listed id resolves (default played)
 //   fake.finish(id, 'played' | ..., reason?)      // answers a pending say; or { autoFinish: 'played' } answers at once
+//   append(id, text) and end(id) are recorded, and true only for a streamed say still pending (as the real one)
 //
 // say() checks its request like the real one (lib/runtime.js sayMessage) and never rejects.
 
@@ -33,6 +34,7 @@ function createFakeRuntime(initial = {}, { autoFinish = null } = {}) {
   let list = []
   const calls = []
   const pending = new Map()
+  const streams = new Set()
   let closed = false
   const emit = () => listeners.onState && listeners.onState(runtime.state())
 
@@ -57,7 +59,16 @@ function createFakeRuntime(initial = {}, { autoFinish = null } = {}) {
       if (st.phase !== 'ready') return Promise.resolve({ result: 'failed', reason: 'the voices are not installed' })
       if (msg.lang === 'ru' && !st.voices.ru) return Promise.resolve({ result: 'failed', reason: 'the Russian voices are not installed' })
       if (autoFinish) return Promise.resolve({ result: autoFinish })
+      if (msg.stream) streams.add(msg.id)
       return new Promise((resolve) => pending.set(msg.id, resolve))
+    },
+    append(id, text) {
+      calls.push(['append', id, text])
+      return streams.has(id) && pending.has(id)
+    },
+    end(id) {
+      calls.push(['end', id])
+      return streams.has(id) && pending.has(id)
     },
     stop(req = {}) {
       calls.push(['stop', req])

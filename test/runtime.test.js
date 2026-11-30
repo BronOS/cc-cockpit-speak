@@ -398,6 +398,11 @@ test('no text in speak.log or any file under appDataDir, before or after a worke
     const u = await rt.say(reply('u', `${marker} UNSAYABLE.`, 't2'))
     assert.equal(u.result, 'failed')
     assert.ok(!JSON.stringify(u).includes('Quokka'), 'the reason names no text')
+    // A streamed reply: its appends and its end are logged by id and length only.
+    const sp = rt.say(reply('s', `${marker} first.`, 't3', { stream: true }))
+    rt.append('s', `${marker} second.`)
+    rt.end('s')
+    assert.equal((await sp).result, 'played')
     const files = []
     const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).forEach((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : e.isFile() && files.push(path.join(d, e.name))))
     walk(appDataDir)
@@ -406,10 +411,11 @@ test('no text in speak.log or any file under appDataDir, before or after a worke
     for (const f of files) assert.ok(!fs.readFileSync(f).includes('Quokka'), `text in ${path.relative(appDataDir, f)}`)
     const evs = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
     assert.ok(['say', 'queued', 'play-start', 'play-end'].every((ev) => evs.some((e) => e.ev === ev && e.id === 'a')))
+    assert.ok(evs.some((e) => e.ev === 'stream-end' && e.id === 's' && e.reason === 'end'), 'the stream end logged')
     const pidBefore = rt.state().workerPid
     w[0].ctx.processes.spawned.find((p) => !p.exited).kill()
     await until(() => rt.state().worker === 'up' && rt.state().workerPid !== pidBefore, 'a new worker')
-    assert.deepEqual(rt.recent().map((r) => r.id), ['u', 'a'], 'kept in memory and seeded into the new worker')
+    assert.deepEqual(rt.recent().map((r) => r.id), ['s', 'u', 'a'], 'kept in memory and seeded into the new worker')
     await until(() => fs.readFileSync(log, 'utf8').includes('"restart"'), 'the restart logged')
     const after = []
     const walk2 = (d) => fs.readdirSync(d, { withFileTypes: true }).forEach((e) => (e.isDirectory() ? walk2(path.join(d, e.name)) : e.isFile() && after.push(path.join(d, e.name))))
@@ -883,5 +889,86 @@ test('after a crash Repeat plays the row with its own voice and speed; Remove cl
     assert.deepEqual(rt.recent(), [])
   } finally {
     rt.close()
+  }
+})
+
+test('a streamed reply: its first sentences, then appends (those sent while the worker starts go with the say), then end', { skip, timeout: 20000 }, async () => {
+  const { w, readPlayed, close } = windows(1)
+  const rt = w[0].rt
+  try {
+    // Said before the worker is up: the say waits in pending, and an append meanwhile is folded into it.
+    const p = rt.say(reply('s1', 'One is first.', 't1', { stream: true }))
+    assert.equal(rt.append('s1', 'Two is next.'), true)
+    await until(() => rt.state().worker === 'up', 'connected')
+    await until(() => readPlayed().some((x) => x.id === 's1'), 'the first piece')
+    assert.equal(rt.append('s1', 'Three is third.'), true)
+    assert.equal(rt.end('s1'), true)
+    assert.deepEqual(await p, { result: 'played' })
+    assert.equal(readPlayed().filter((x) => x.id === 's1').map((x) => x.piece).join(' '), 'One is first. Two is next. Three is third.')
+    await until(() => (w[0].events.recent.at(-1) || []).some((r) => r.id === 's1' && r.result === 'played'), 'listed')
+    assert.equal(w[0].events.recent.at(-1).find((r) => r.id === 's1').text, 'One is first. Two is next. Three is third.')
+    // Done: no more appends; an unknown id, an announcement or a say that is not a stream takes none.
+    assert.equal(rt.append('s1', 'Late.'), false)
+    assert.equal(rt.end('nobody'), false)
+    assert.equal((await rt.say({ id: 'm', key: 'k', kind: 'inbox', text: 'Mail.', lang: 'en', voice: 'af_heart', speed: 1, stream: true })).reason, 'bad stream')
+    const plain = rt.say(reply('s2', 'Plain.', 't2'))
+    assert.equal(rt.append('s2', 'More.'), false)
+    assert.equal((await plain).result, 'played')
+  } finally {
+    close()
+  }
+})
+
+test('a streamed reply ended while the worker starts goes as one whole say; a stop of its tab stops it', { skip, timeout: 20000 }, async () => {
+  const { w, readPlayed, close } = windows(1)
+  const rt = w[0].rt
+  try {
+    const p = rt.say(reply('s1', 'One.', 't1', { stream: true }))
+    rt.append('s1', 'Two.')
+    rt.end('s1')
+    assert.deepEqual(await p, { result: 'played' })
+    assert.deepEqual(readPlayed().filter((x) => x.id === 's1').map((x) => x.piece), ['One.', 'Two.'])
+    const q = rt.say(reply('s2', 'Waits for more.', 't1', { stream: true }))
+    await until(() => readPlayed().some((x) => x.id === 's2'), 'the first piece')
+    rt.stop({ tabId: 't1' })
+    assert.equal((await q).result, 'stopped')
+  } finally {
+    close()
+  }
+})
+
+test('a worker of another protocol: an older one is asked to go, a newer one is named in the state', { skip, timeout: 20000 }, async () => {
+  const net = require('node:net')
+  for (const theirs of [1, 3]) {
+    const appDataDir = tmp()
+    const L = fakeInstalled(appDataDir)
+    inst.prepareRun(L)
+    const got = []
+    const server = net.createServer((c) => {
+      c.setEncoding('utf8')
+      c.on('data', (d) => {
+        for (const line of d.split('\n').filter(Boolean)) {
+          const m = JSON.parse(line)
+          got.push(m)
+          if (m.op === 'hello') c.write(JSON.stringify({ op: 'hello', protocol: theirs, pid: 1, voices: { en: true, ru: false } }) + '\n')
+          if (m.op === 'quit') c.end()
+        }
+      })
+    })
+    await new Promise((r) => server.listen(L.socket, r))
+    const ctx = makeCtx({ appDataDir, store: sharedStore() })
+    const rt = createRuntime(ctx, {}, { facts: FACTS, python: PYTHON, workerArgs: ['--fake-voice', '0.01'], timings: T, playerExists: () => true })
+    try {
+      await until(() => got.some((m) => m.op === 'hello'), 'a hello')
+      assert.equal(got.find((m) => m.op === 'hello').protocol, 2)
+      if (theirs < 2) await until(() => got.some((m) => m.op === 'quit'), 'the older worker asked to go')
+      else {
+        await until(() => /newer Speak/.test(rt.state().error || ''), 'the state names it')
+        assert.ok(!got.some((m) => m.op === 'quit'), 'a newer worker is never asked to go')
+      }
+    } finally {
+      rt.close()
+      await new Promise((r) => server.close(r))
+    }
   }
 })

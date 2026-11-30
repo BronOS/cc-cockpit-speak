@@ -19,6 +19,10 @@ and reached over a local socket (a Unix socket on macOS and Linux, a named pipe 
     a key is said once for the worker's life; a sample (the Play button) replaces whatever plays, with no resume.
 - Text arrives cleaned by the host; it is split here with chunks() (the first sentence alone, so speech starts within
   about a second). A piece the voice cannot say is skipped, never the rest.
+- A reply may come as a stream (a say with stream: true, then append and end from the same connection), while its
+  translation is being written: the item plays as its text grows. When it has said all it has, it waits for more (the
+  lock released, so stop, replace, close and announcements go on as usual), and ends once the host sends end, its
+  connection goes, or nothing came for STREAM_IDLE seconds (a host that hung).
 - Text is never written to stderr or a log: the host shows the last stderr line of an early death as the reason.
 
 Only the standard library is imported until a voice is loaded, so the tests run on any Python 3.10+ with --fake-voice.
@@ -42,7 +46,7 @@ import wave
 # before any voice is imported (the native library reads it at load), here at import so --check gets it too.
 os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 
-PROTOCOL = 1
+PROTOCOL = 2  # 2: a reply may stream (say with stream, then append and end)
 EXIT_LOCKED = 75  # another worker holds the lock: not a failure, the host connects to that one
 MAX_LINE = 1024 * 1024  # bytes per message; the host sends at most 64 KiB of text
 MAX_TEXT = 256 * 1024  # characters
@@ -52,6 +56,8 @@ TOO_LONG = object()  # a piece the voice did not make in time
 CANCELLED = object()  # the item was stopped while its piece was being made
 LOAD_TIMEOUT = 180  # seconds for a voice to load; past it the item fails and the queue goes on
 SYNTH_TIMEOUT = 60  # seconds for one piece to be made
+STREAM_IDLE = 30  # seconds an open (streamed) item waits for its host's next text before it ends itself
+ENDED = object()  # an open item has no more text: its host ended it, went, or went quiet
 RECENT_MAX = 20  # the Recent panel's list: in this process's memory only, never on disk or in the log
 RECENT_TEXT = 20000  # characters of each row's text sent to the hosts
 OUT_MAX = 8 * 1024 * 1024  # bytes waiting for one connection: past it, that reader is too slow and is dropped
@@ -76,14 +82,15 @@ RU_RATES = ((0.85, "x-slow"), (0.95, "slow"), (1.1, "medium"), (1.3, "fast"))
 
 # ---------- text into pieces (the prototype's rule; tests in test_worker.py) ----------
 
-def chunks(paragraphs, size=320):
-    """Pieces for the voice: the first sentence alone so speech starts within about a second, then up to size chars."""
+def chunks(paragraphs, size=320, first_alone=True):
+    """Pieces for the voice: the first sentence alone so speech starts within about a second, then up to size chars.
+    first_alone False: text a streamed item got later, while it was already speaking, is grouped from its start."""
     sentences = [b for p in paragraphs for x in re.split(r"(?<=[.!?।])\s+", p) if x.strip()  # ।: Hindi's full stop
                  for b in bounded(x, size)]
     if not sentences:
         return []
-    out, cur = [sentences[0]], ""
-    for s in sentences[1:]:
+    out, cur = ([sentences[0]], "") if first_alone else ([], "")
+    for s in sentences[1:] if first_alone else sentences:
         if cur and len(cur) + 1 + len(s) > size:
             out.append(cur)
             cur = s
@@ -116,8 +123,8 @@ def bounded(sentence, size):
     return [s for s in out if s]
 
 
-def pieces(text):
-    return chunks([p.strip() for p in text.split("\n") if p.strip()])
+def pieces(text, first_alone=True):
+    return chunks([p.strip() for p in text.split("\n") if p.strip()], first_alone=first_alone)
 
 
 def ru_rate(speed):
@@ -376,14 +383,27 @@ class Item:
         self.queued_at = now
         self.cancel = None  # the result once something ended it: 'replaced' or 'stopped'
         self.reason = None
+        # A streamed reply: open while its host may still append text (only from conn, the one that said it). A
+        # repeat plays a row's whole text and is never open.
+        self.open = bool(msg.get("stream")) and self.kind == "reply" and not self.repeat
+        self.touched = now  # the last say or append: the idle bound counts from it
+        self.appends = 0
+
+
+class Feed:
+    """The pieces of the item playing: those cut so far, and how much of its text they cover (a streamed item's text
+    grows while it plays). Under the queue's lock."""
+
+    def __init__(self, parts, used):
+        self.parts, self.used = parts, used
 
 
 class Queue:
     """Every rule of the order lives here, under one lock; play() runs on its own thread."""
 
     def __init__(self, voice, player, send, broadcast, max_age=60.0, clock=time.monotonic, fake_log=None, log=None,
-                 wall=time.time, synth_timeout=SYNTH_TIMEOUT):
-        self.synth_timeout = synth_timeout
+                 wall=time.time, synth_timeout=SYNTH_TIMEOUT, stream_idle=STREAM_IDLE):
+        self.synth_timeout, self.stream_idle = synth_timeout, stream_idle
         self.voice, self.player, self.send, self.broadcast = voice, player, send, broadcast
         self.max_age, self.clock, self.fake_log, self.wall = max_age, clock, fake_log, wall
         self.log = log or (lambda *a, **k: None)
@@ -403,7 +423,7 @@ class Queue:
     def say(self, msg, conn):
         with self.cv:
             item = Item(msg, conn, self.clock())
-            self.log("say", item)
+            self.log("say", item, stream=True if item.open else None)
             if item.key is not None:
                 if item.key in self.seen:
                     self.log("dropped", item, reason="duplicate")
@@ -441,6 +461,34 @@ class Queue:
             self._recent_changed()
             return True
 
+    def append(self, id, text, conn):
+        """More text for an open item: played after what it has, in order. Only from the connection that said it."""
+        with self.cv:
+            item = self._open_item(id, conn)
+            if item is None:
+                return
+            if len(item.text) + 1 + len(text) > MAX_TEXT:
+                return self._close_stream(item, "too long")
+            item.text = f"{item.text} {text}"
+            item.appends += 1
+            item.touched = self.clock()
+            self._recent_text(item, broadcast=False)  # the panel gets the whole text at the end
+            self.cv.notify_all()
+
+    def end(self, id, conn):
+        """The host's last word on an open item: it plays what it has, then ends."""
+        with self.cv:
+            item = self._open_item(id, conn)
+            if item is not None:
+                self._close_stream(item, "end")
+
+    def conn_gone(self, conn):
+        """A host went: nothing more can come for its open items, which play what they have and end."""
+        with self.cv:
+            for item in self.current + self.waiting:
+                if item.open and item.conn is conn:
+                    self._close_stream(item, "the host went")
+
     def repeat(self, rid, of, conn):
         """Plays a recent row again: its exact text, voice, lang and speed, never deduped, under the row's id."""
         with self.cv:
@@ -475,8 +523,31 @@ class Queue:
     def _replies(self, tab):
         return [i for i in self.current + self.waiting if i.kind == "reply" and i.tab == tab]
 
+    def _open_item(self, id, conn):
+        """The open item id said by conn, or None (another window's, a repeat of it, or already ended)."""
+        for item in self.current + self.waiting:
+            if item.id == id and item.open and item.conn is conn:
+                return item
+        return None
+
+    def _close_stream(self, item, reason):
+        item.open = False
+        self.log("stream-end", item, reason=reason, appends=item.appends)
+        self._recent_text(item, broadcast=True)
+        self.cv.notify_all()
+
+    def _recent_text(self, item, broadcast):
+        """A streamed item's row (listed at its play start) gets the text it has now: Repeat says it all."""
+        for r in self.recent:
+            if r["id"] == item.id:
+                r["text"] = item.text
+                if broadcast:
+                    self._recent_changed()
+                return
+
     def _end(self, item, result, reason=None):
         """Ends a playing item (its piece stops at once) or takes a waiting one out."""
+        item.open = False  # a stopped or replaced stream takes no more text
         if item in self.waiting:
             self.waiting.remove(item)
             self.log(result if result == "stopped" else "dropped", item, reason=reason or result)
@@ -614,17 +685,23 @@ class Queue:
         why = self.voice.unavailable(lang)
         if why:
             return "failed", why
-        text = SAMPLE_TEXT[lang] if item.kind == "sample" and not item.text else item.text
-        parts = pieces(text)
-        if not parts:
-            return "played", None
+        with self.cv:  # a streamed item's text grows under the lock
+            text = SAMPLE_TEXT[lang] if item.kind == "sample" and not item.text else item.text
+            feed = Feed(pieces(text), len(item.text))
+            if not feed.parts and not item.open:
+                return "played", None
         said, failed, player_error = 0, 0, None
         cancelled = lambda: item.cancel is not None or self.closed
-        total_chars = sum(len(p) for p in parts)
         heard_s, heard_chars = 0.0, 0  # for the estimate of the time left: seconds per character so far
-        next_file = self._synth_async(parts[0], item)
-        for i in range(len(parts)):
-            path = next_file.wait(cancelled)
+        # While an open item waits for its next text, an announcement waiting cuts in (as it does between pieces).
+        cut_in = (lambda: self._cut_in(item)) if item.kind == "reply" else None
+        next_file = self._synth_async(item, feed, 0)
+        i = 0
+        while True:
+            path = next_file.wait(cancelled, cut_in)
+            if path is ENDED:
+                next_file = None  # no more text: the item is done
+                break
             if path is CANCELLED:
                 break  # next_file is still this piece: discarded below, whenever it comes
             if path is TOO_LONG:
@@ -637,19 +714,23 @@ class Queue:
                 remove(path)
                 next_file = None
                 break
-            next_file = self._synth_async(parts[i + 1], item) if i + 1 < len(parts) else None
+            piece = next_file.text()
+            # The next piece is made while this one plays; for an open item, as soon as its text comes.
+            next_file = self._synth_async(item, feed, i + 1)
             if path is None:
                 failed += 1
             else:
                 if self.fake_log:
-                    self.fake_log({"id": item.id, "kind": item.kind, "tabId": item.tab, "piece": parts[i],
+                    self.fake_log({"id": item.id, "kind": item.kind, "tabId": item.tab, "piece": piece,
                                    "lang": lang, "voice": item.voice, "speed": item.speed})
                 seconds = wav_seconds(path)
-                heard_s, heard_chars = heard_s + seconds, heard_chars + len(parts[i])
-                after = total_chars - sum(len(p) for p in parts[: i + 1])
+                heard_s, heard_chars = heard_s + seconds, heard_chars + len(piece)
+                with self.cv:
+                    known = list(feed.parts)  # an open item's count grows: "piece 3 of 5" so far
+                after = sum(len(p) for p in known[i + 1:])
                 left = seconds + (after * heard_s / heard_chars if heard_chars else 0)
                 now = {"op": "playing", "id": item.id, "tabId": item.tab, "kind": item.kind, "playing": True,
-                       "piece": i + 1, "pieces": len(parts), "leftMs": int(left * 1000)}
+                       "piece": i + 1, "pieces": max(len(known), i + 1), "leftMs": int(left * 1000)}
                 with self.cv:
                     self.now_playing = now  # for a host that connects mid-item
                 self.broadcast(now)
@@ -659,16 +740,9 @@ class Queue:
                     player_error = err
                     break
                 said += 1
-            if item.kind == "reply" and not cancelled():
-                # An announcement waiting cuts in here, after the piece just said, and the reply goes on.
-                while True:
-                    with self.cv:
-                        ann = self._take(announcements_only=True)
-                        if ann is not None:
-                            self.current.append(ann)
-                    if ann is None:
-                        break
-                    self._play(ann)
+            if cut_in and not cancelled():
+                cut_in()  # an announcement waiting cuts in here, after the piece just said, and the reply goes on
+            i += 1
         if next_file is not None:
             next_file.discard()
         if player_error:
@@ -677,12 +751,61 @@ class Queue:
             return "failed", "the voice could not say it"
         return "played", None
 
-    def _synth_async(self, text, item):
-        """The next piece is made while this one plays: a one-slot future on its own thread."""
-        box = {"done": threading.Event(), "path": None}
+    def _cut_in(self, item):
+        """Plays every announcement waiting, in the middle of item (a reply): between two pieces, or while it waits
+        for its next text."""
+        while True:
+            with self.cv:
+                if item.cancel is not None or self.closed:
+                    return
+                ann = self._take(announcements_only=True)
+                if ann is not None:
+                    self.current.append(ann)
+            if ann is None:
+                return
+            self._play(ann)
+
+    def _next_text(self, item, feed, n, box):
+        """Piece n's text, or None when there is none and will be none (the item ended, was stopped, or the queue
+        closed). An open item's new text is cut into pieces as it comes; with none yet, this waits on the queue's
+        condition, which releases the lock: stop, replace, close and new says go on meanwhile."""
+        with self.cv:
+            while True:
+                if n < len(feed.parts):
+                    return feed.parts[n]
+                if item.cancel is not None or self.closed:
+                    return None
+                new = item.text[feed.used:]
+                feed.used = len(item.text)
+                if new.strip():
+                    feed.parts.extend(pieces(new, first_alone=False))
+                    continue
+                if not item.open:
+                    return None
+                if self.clock() - item.touched > self.stream_idle:
+                    # Its host went quiet (hung, or died with its connection still open): what was said stays said.
+                    self._close_stream(item, f"no text from the host for {self.stream_idle:g} s")
+                    continue
+                box["waiting"] = True
+                try:
+                    self.cv.wait(0.1)
+                finally:
+                    box["waiting"] = False
+
+    def _synth_async(self, item, feed, n):
+        """Piece n is made while the one before it plays: a one-slot future on its own thread, which first waits for
+        the piece's text when an open item has not got it yet."""
+        box = {"done": threading.Event(), "path": None, "text": None, "ended": False, "waiting": False,
+               "synth_at": None}
 
         def make():
             try:
+                text = self._next_text(item, feed, n, box)
+                if text is None:
+                    box["ended"] = True
+                    return
+                box["text"] = text
+                box["synth_at"] = time.monotonic()
                 box["path"] = self.voice.synth(text, item.lang, item.voice, item.speed)
             except Exception as e:  # a piece the voice cannot say is skipped, never the rest
                 log_error(f"voice: a piece skipped ({type(e).__name__})")
@@ -695,16 +818,24 @@ class Queue:
 
         class Pending:
             @staticmethod
-            def wait(cancelled=lambda: False):
-                """The piece's file, None when the voice could not say it, TOO_LONG past the deadline, or CANCELLED
-                as soon as the item is stopped (a stop never waits on a slow or hung voice)."""
-                deadline = time.monotonic() + timeout
+            def wait(cancelled=lambda: False, waiting=None):
+                """The piece's file, None when the voice could not say it, ENDED when there is no more text, TOO_LONG
+                past the deadline (counted from the synth's start, never from a wait for text), or CANCELLED as soon
+                as the item is stopped (a stop never waits on a slow or hung voice). waiting() runs while the piece's
+                text has not come."""
                 while not box["done"].wait(0.05):
                     if cancelled():
                         return CANCELLED
-                    if time.monotonic() > deadline:
+                    at = box["synth_at"]
+                    if at is not None and time.monotonic() > at + timeout:
                         return TOO_LONG
-                return box["path"]
+                    if waiting is not None and box["waiting"]:
+                        waiting()
+                return ENDED if box["ended"] else box["path"]
+
+            @staticmethod
+            def text():
+                return box["text"]
 
             @staticmethod
             def discard():
@@ -822,6 +953,9 @@ def valid_say(msg):
     label = msg.get("label")
     if label is not None and (not isinstance(label, str) or len(label) > MAX_LABEL):
         return "bad label"
+    stream = msg.get("stream")
+    if stream is not None and (not isinstance(stream, bool) or (stream and kind != "reply")):
+        return "bad stream"  # only a reply streams (its translation); an announcement is one sentence
     return None
 
 
@@ -927,6 +1061,15 @@ class Server:
                     self.send(conn, {"op": "done", "id": msg["id"][:100], "result": "failed", "reason": why})
                 return
             self.queue.say(msg, conn)
+        elif op in ("append", "end"):
+            sid, text = msg.get("id"), msg.get("text")
+            if not isinstance(sid, str) or not 0 < len(sid) <= 100:
+                return
+            if op == "end":
+                return self.queue.end(sid, conn)
+            if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT:
+                return
+            self.queue.append(sid, text, conn)
         elif op == "repeat":
             rid, of = msg.get("id"), msg.get("of")
             if not isinstance(rid, str) or not 0 < len(rid) <= 100 or not isinstance(of, str) or len(of) > 100:
@@ -976,6 +1119,7 @@ class Server:
         finally:
             with self.lock:
                 self.conns.discard(conn)
+            self.queue.conn_gone(conn)
             with conn.wlock:
                 conn.dead = True
                 conn.wcv.notify_all()

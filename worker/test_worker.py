@@ -210,6 +210,163 @@ class QueueRules(unittest.TestCase):
         self.assertIn("Russian", self.rec.done["a"]["reason"])
 
 
+class StreamQueue:
+    """A queue for streamed replies, with the host's connection and the event log (a mixin of the two cases below)."""
+
+    stream_idle = 30.0
+
+    def setUp(self):
+        stream_idle = self.stream_idle
+        self.tmp = tempfile.TemporaryDirectory()
+        self.rec = Recorder()
+        self.events = []
+        self.conn = object()  # the host that said it: only it may append or end
+
+        def log(ev, item=None, **extra):
+            self.events.append((ev, item.id if item else None, extra))
+
+        self.q = w.Queue(w.FakeVoice(0.02, self.tmp.name), w.Player([]), self.rec.send, self.rec.broadcast,
+                         fake_log=self.rec.log, log=log, stream_idle=stream_idle)
+        self.thread = threading.Thread(target=self.q.run, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.q.close()
+        self.thread.join(2)
+        self.tmp.cleanup()
+
+    def open(self, id="a", text="One.", tab="t1"):
+        self.q.say(say(id, text, tab=tab, stream=True), self.conn)
+        until(lambda: any(p[0] == id for p in self.rec.played), "the first piece of " + id)
+
+    def said(self, id="a"):
+        return [p[1] for p in self.rec.played if p[0] == id]
+
+
+class Streams(StreamQueue, unittest.TestCase):
+    """A reply whose translation is still being written: say with stream, then append and end from the same host."""
+
+    def test_an_open_item_plays_appended_text_in_order_then_ends(self):
+        self.open("a", "One is first.")
+        self.q.append("a", "Two is next. Three is third.", self.conn)
+        self.q.append("a", "Four is last.", self.conn)
+        self.q.end("a", self.conn)
+        self.assertEqual(self.rec.result("a"), "played")
+        self.assertEqual(" ".join(self.said()), "One is first. Two is next. Three is third. Four is last.")
+        self.assertEqual(self.said()[0], "One is first.")
+        ends = [e for e in self.events if e[0] == "stream-end"]
+        self.assertEqual(ends, [("stream-end", "a", {"reason": "end", "appends": 2})])
+
+    def test_it_waits_for_more_text_without_holding_the_lock(self):
+        self.open("a", "One.")
+        time.sleep(0.3)  # said all it has: waiting
+        self.assertNotIn("a", self.rec.done)
+        self.assertTrue(self.q.cv.acquire(timeout=0.5), "the queue's lock is free while the item waits")
+        self.q.cv.release()
+        self.q.append("a", "Two.", self.conn)
+        until(lambda: "Two." in self.said(), "the appended piece")
+        self.assertNotIn("a", self.rec.done)
+        self.q.end("a", self.conn)
+        self.assertEqual(self.rec.result("a"), "played")
+        self.assertEqual(self.said(), ["One.", "Two."])
+
+    def test_end_with_nothing_more(self):
+        self.q.say(say("a", "Only one. And a second.", stream=True), self.conn)
+        self.q.end("a", self.conn)
+        self.assertEqual(self.rec.result("a"), "played")
+        self.assertEqual(self.said(), ["Only one.", "And a second."])
+
+    def test_stop_while_it_waits_ends_it_at_once(self):
+        self.open("a", "One.")
+        time.sleep(0.2)
+        t0 = time.monotonic()
+        self.q.stop(tab="t1")
+        self.assertEqual(self.rec.result("a"), "stopped")
+        self.assertLess(time.monotonic() - t0, 1.0)
+        self.q.append("a", "Too late.", self.conn)  # taken by nobody
+        time.sleep(0.1)
+        self.assertEqual(self.said(), ["One."])
+
+    def test_a_newer_reply_of_the_tab_replaces_it_while_it_waits(self):
+        self.open("a", "One.")
+        time.sleep(0.2)
+        self.q.say(say("b", "Newer."), self.conn)
+        self.assertEqual(self.rec.result("a"), "replaced")
+        self.assertEqual(self.rec.result("b"), "played")
+
+    def test_close_while_it_waits(self):
+        self.open("a", "One.")
+        time.sleep(0.2)
+        self.q.close()
+        self.assertEqual(self.rec.result("a"), "stopped")
+
+    def test_an_announcement_cuts_in_while_it_waits_then_the_reply_goes_on(self):
+        self.open("a", "One.")
+        self.q.say(say("m", "Mail from Anna.", kind="inbox", tab=None, key="k1"), None)
+        self.assertEqual(self.rec.result("m"), "played")
+        self.assertNotIn("a", self.rec.done)
+        self.q.append("a", "Two.", self.conn)
+        self.q.end("a", self.conn)
+        self.assertEqual(self.rec.result("a"), "played")
+        self.assertEqual([p[1] for p in self.rec.played], ["One.", "Mail from Anna.", "Two."])
+
+    def test_only_its_own_host_appends_and_only_while_open(self):
+        self.open("a", "One.")
+        self.q.append("a", "From another window.", object())
+        self.q.end("a", object())
+        time.sleep(0.2)
+        self.assertNotIn("a", self.rec.done)
+        self.q.end("a", self.conn)
+        self.assertEqual(self.rec.result("a"), "played")
+        self.q.append("a", "After the end.", self.conn)
+        time.sleep(0.1)
+        self.assertEqual(self.said(), ["One."])
+
+    def test_its_host_going_ends_it(self):
+        self.open("a", "One.")
+        self.q.conn_gone(self.conn)
+        self.assertEqual(self.rec.result("a"), "played")
+        self.assertIn(("stream-end", "a", {"reason": "the host went", "appends": 0}), self.events)
+
+    def test_recent_lists_the_whole_text_and_repeat_says_it_all(self):
+        self.open("a", "One.")
+        self.q.append("a", "Two.", self.conn)
+        self.q.end("a", self.conn)
+        self.assertEqual(self.rec.result("a"), "played")
+        row = self.q.recent_message()["list"][0]
+        self.assertEqual((row["id"], row["text"]), ("a", "One. Two."))
+        self.q.repeat("r1", "a", None)
+        self.assertEqual(self.rec.result("r1"), "played")
+        self.assertEqual(self.said(), ["One.", "Two.", "One.", "Two."])
+
+    def test_a_stream_is_a_reply_only(self):
+        self.assertEqual(w.valid_say(say("x", "Mail.", kind="inbox", tab=None, stream=True)), "bad stream")
+        self.assertEqual(w.valid_say(say("x", "One.", stream="yes")), "bad stream")
+        self.assertIsNone(w.valid_say(say("x", "One.", stream=True)))
+        self.assertIsNone(w.valid_say(say("x", "One.", stream=False)))
+
+
+class StreamIdle(StreamQueue, unittest.TestCase):
+    stream_idle = 0.6
+
+    def test_an_open_item_with_no_text_for_the_idle_bound_ends_itself(self):
+        t0 = time.monotonic()
+        self.open("a", "One.")
+        self.assertEqual(self.rec.result("a"), "played")
+        self.assertGreaterEqual(time.monotonic() - t0, 0.6)
+        end = [e for e in self.events if e[0] == "stream-end"]
+        self.assertEqual(end, [("stream-end", "a", {"reason": "no text from the host for 0.6 s", "appends": 0})])
+        self.assertEqual(self.said(), ["One."])
+
+    def test_each_append_restarts_the_idle_clock(self):
+        self.open("a", "One.")
+        for word in ("Two.", "Three.", "Four."):  # 0.75 s in all, past the 0.6 s bound, each well inside it
+            time.sleep(0.25)
+            self.q.append("a", word, self.conn)
+        self.assertEqual(self.rec.result("a"), "played")
+        self.assertEqual(self.said(), ["One.", "Two.", "Three.", "Four."])
+
+
 class Autopilot(unittest.TestCase):
     """An announcement about the tab Autopilot opened: ordered like the others, tied to that tab for the panel only."""
 
@@ -702,7 +859,7 @@ class SlowReader(unittest.TestCase):
                 conn = w.SocketConn(ours)
                 reader = threading.Thread(target=server.serve_conn, args=(conn,), daemon=True)
                 reader.start()
-                theirs.sendall(b'{"op":"hello","protocol":1}\n')
+                theirs.sendall(json.dumps({"op": "hello", "protocol": w.PROTOCOL}).encode() + b"\n")
                 until(lambda: conn.hello, "hello")
                 for _ in range(40):  # never read by theirs
                     server.broadcast({"op": "recent", "list": [{"text": "x" * 4000}]})
@@ -770,7 +927,7 @@ class Process(unittest.TestCase):
                 time.sleep(0.01)
         f = s.makefile("rwb")
         self.socks += [f, s]
-        f.write(b'{"op":"hello","protocol":1}\n')
+        f.write(json.dumps({"op": "hello", "protocol": w.PROTOCOL}).encode() + b"\n")
         f.flush()
         hello = json.loads(f.readline())
         self.assertEqual(hello["protocol"], w.PROTOCOL)
@@ -847,7 +1004,7 @@ class Process(unittest.TestCase):
         s.connect(self.sock)
         b = s.makefile("rwb")
         self.socks += [b, s]
-        self.send(b, {"op": "hello", "protocol": 1})
+        self.send(b, {"op": "hello", "protocol": w.PROTOCOL})
         hello = json.loads(b.readline())
         self.assertEqual((hello["queue"], hello["recording"]), (0, False))
         self.assertEqual(json.loads(b.readline())["op"], "recent")
@@ -891,6 +1048,27 @@ class Process(unittest.TestCase):
         self.assertEqual(done["result"], "played")
         a = next(r for r in rows[-1] if r["id"] == "a")
         self.assertEqual(a["label"], "Reply " + chr(0xFFFD))
+
+    def test_a_streamed_reply_over_the_socket_takes_only_its_own_hosts_appends(self):
+        self.start()
+        _, a = self.client()
+        _, b = self.client()
+
+        def send(f, msg):
+            f.write((json.dumps(msg) + "\n").encode())
+            f.flush()
+
+        send(a, {"op": "say", **say("s1", "One.", stream=True)})
+        send(b, {"op": "append", "id": "s1", "text": "Not yours."})
+        send(b, {"op": "end", "id": "s1"})
+        send(a, {"op": "append", "id": "s1", "text": "Two."})
+        send(a, {"op": "end", "id": "s1"})
+        self.assertEqual(self.read_until(a, lambda m: m.get("op") == "done")["result"], "played")
+        pieces = [json.loads(l)["piece"] for l in Path(self.log).read_text().splitlines()]
+        self.assertEqual(pieces, ["One.", "Two."])
+        send(a, {"op": "say", **say("s2", "Mail.", kind="inbox", tab=None, stream=True)})
+        done = self.read_until(a, lambda m: m.get("op") == "done")
+        self.assertEqual((done["id"], done["result"], done["reason"]), ("s2", "failed", "bad stream"))
 
     def test_the_socket_is_private(self):
         self.start()
