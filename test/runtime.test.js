@@ -800,3 +800,32 @@ test('a Spanish reply and a Hindi sample need only the English install; Russian 
     rt.close()
   }
 })
+
+// ---------- the app-wide backoff ----------
+
+test('a window closing just after its worker started: the other takes over at once, with no backoff', { skip, timeout: 20000 }, async () => {
+  const appDataDir = tmp()
+  fakeInstalled(appDataDir)
+  const store = sharedStore()
+  const T2 = { ...T, earlyDeath: 60000, backoffMin: 3000 }
+  const mk = () => {
+    const ctx = makeCtx({ appDataDir, store })
+    return { ctx, rt: createRuntime(ctx, {}, { facts: FACTS, python: PYTHON, workerArgs: ['--fake-voice', '0.01'], timings: T2, playerExists: () => true }) }
+  }
+  const a = mk()
+  await until(() => a.rt.state().worker === 'up', 'A up')
+  const b = mk()
+  try {
+    await until(() => b.rt.state().worker === 'up', 'B connected to A\'s worker')
+    const t0 = Date.now()
+    a.rt.close() // well inside earlyDeath: a clean end all the same
+    await until(() => b.ctx.processes.spawned.some((p) => !p.exited) && b.rt.state().worker === 'up', 'B runs its own worker')
+    assert.ok(Date.now() - t0 < 2500, `took over after ${Date.now() - t0} ms`)
+    const starts = JSON.parse(fs.readFileSync(path.join(inst.layout(appDataDir, KEY).run, 'starts.json'), 'utf8'))
+    assert.equal(starts.length, 2)
+    assert.equal(starts[0].clean, true)
+  } finally {
+    a.rt.close()
+    b.rt.close()
+  }
+})
