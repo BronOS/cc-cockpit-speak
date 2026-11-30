@@ -33,7 +33,7 @@ class SlowLaterPieces(w.FakeVoice):
         self.first = first
 
     def synth(self, text, lang, voice, speed):
-        if text != self.first and text != "Other tab.":
+        if text not in (self.first, "Other tab.", "Newer."):  # the other items' own pieces are quick
             time.sleep(SLOW)
         return super().synth(text, lang, voice, speed)
 
