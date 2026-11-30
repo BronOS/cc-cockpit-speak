@@ -538,10 +538,12 @@ class Queue:
                 return item
         return None
 
-    def _starve(self, item):
-        """The voice played all an open item has and waits for more: its host hears it once, until fed."""
+    def _starve(self, item, starving):
+        """The voice played all an open item has and waits for more: its host hears it once, until fed. starving() is
+        read here, under the lock: the play thread saw the next piece wait for text without it, and an append may have
+        come since (a report then would count a stall on the host while the voice is about to have text)."""
         with self.cv:
-            if item.open and item.starved_at is None and item.cancel is None:
+            if item.open and item.starved_at is None and item.cancel is None and starving():
                 item.starved_at = self.clock()
                 self.send(item.conn, {"op": "starved", "id": item.id, "starved": True})
 
@@ -694,6 +696,11 @@ class Queue:
             log_error("play: " + traceback.format_exc(limit=3))
         with self.cv:
             self.current.remove(item)
+            if item.open:
+                # Over by a player failure or an exception with its stream still open: nothing more of it will play,
+                # and the next piece's thread, waiting for text in _next_text, must end (the host's end no longer
+                # finds the item once it is out of current).
+                self._close_stream(item, "the item " + result)
             if item.cancel:
                 result, reason = item.cancel, item.reason
             self._settle(item, result)
@@ -716,17 +723,22 @@ class Queue:
         said, failed, player_error = 0, 0, None
         cancelled = lambda: item.cancel is not None or self.closed
         heard_s, heard_chars = 0.0, 0  # for the estimate of the time left: seconds per character so far
-        # While an open item waits for its next text the voice is starved (its host hears it), and an announcement
-        # waiting cuts in (as it does between pieces).
-        def waiting():
-            self._starve(item)
-            self._cut_in(item)
+        # While an open item waits for its next text an announcement waiting cuts in (as it does between pieces), and
+        # then the voice is starved (its host hears it): only while the piece waited on still waits for text and none
+        # came that it has not taken, both read under the lock. Between two pieces, with text queued, it is not.
+        def starving():
+            return next_file.starving() and not item.text[feed.used:].strip()
 
-        cut_in = waiting if item.kind == "reply" else None
+        def waiting():
+            self._cut_in(item)
+            self._starve(item, starving)
+
+        cut_in = (lambda: self._cut_in(item)) if item.kind == "reply" else None
+        on_wait = waiting if item.kind == "reply" else None
         next_file = self._synth_async(item, feed, 0)
         i = 0
         while True:
-            path = next_file.wait(cancelled, cut_in)
+            path = next_file.wait(cancelled, on_wait)
             with self.cv:
                 self._fed(item)
             if path is ENDED:
@@ -791,6 +803,9 @@ class Queue:
                 ann = self._take(announcements_only=True)
                 if ann is not None:
                     self.current.append(ann)
+                    # The voice is busy with the announcement: a starved reply is not starved meanwhile, so the
+                    # host's stall and the idle bound do not count it (reported again once it is over, if still so).
+                    self._fed(item)
             if ann is None:
                 return
             self._play(ann)
@@ -866,6 +881,12 @@ class Queue:
             @staticmethod
             def text():
                 return box["text"]
+
+            @staticmethod
+            def starving():
+                """Whether the piece's thread waits for text now: set and cleared only under the queue's lock, read
+                under it too."""
+                return box["waiting"]
 
             @staticmethod
             def discard():

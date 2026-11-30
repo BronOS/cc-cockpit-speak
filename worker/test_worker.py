@@ -285,6 +285,63 @@ class Streams(StreamQueue, unittest.TestCase):
         self.assertEqual(self.rec.result("a"), "played")
         self.assertEqual(self.rec.starved, [("a", True), ("a", False), ("a", True), ("a", False)])
 
+    def test_no_starved_report_between_pieces_while_text_is_queued(self):
+        self.q.say(say("a", "One is first. " + " ".join(["Two goes on and on."] * 30), stream=True), self.conn)
+        until(lambda: len(self.said()) >= 2, "two pieces said")
+        until(lambda: self.rec.starved, "starved once all of it was said")
+        self.assertEqual(self.rec.starved, [("a", True)], "starved only after the last piece, never between two")
+        self.q.end("a", self.conn)
+        self.assertEqual(self.rec.result("a"), "played")
+
+    def test_a_starved_report_is_checked_under_the_lock_against_text_that_just_came(self):
+        # The play thread sees the next piece waiting for text, then text is appended before its report goes: the
+        # report must not go (the voice is about to have text).
+        entered, appended = threading.Event(), threading.Event()
+        real = self.q._starve
+
+        def late(*a, **k):
+            if not entered.is_set():
+                entered.set()
+                appended.wait(2)
+            return real(*a, **k)
+
+        self.q._starve = late
+        self.open("a", "One.")
+        self.assertTrue(entered.wait(2), "the play thread went to report")
+        self.q.append("a", "Two.", self.conn)
+        appended.set()
+        until(lambda: "Two." in self.said(), "the appended piece")
+        self.assertNotIn(("a", True), self.rec.starved[:1], self.rec.starved)
+        self.q.end("a", self.conn)
+        self.assertEqual(self.rec.result("a"), "played")
+
+    def test_an_announcement_cutting_in_while_it_starves_takes_the_report_back_until_it_is_over(self):
+        self.open("a", "One.")
+        until(lambda: self.rec.starved == [("a", True)], "starved")
+        self.q.say(say("m", "Mail from Anna.", kind="inbox", tab=None, key="k1"), None)
+        self.assertEqual(self.rec.result("m"), "played")
+        until(lambda: len(self.rec.starved) >= 3, "starved again after the announcement")
+        self.assertEqual(self.rec.starved[:3], [("a", True), ("a", False), ("a", True)])
+        self.q.end("a", self.conn)
+        self.assertEqual(self.rec.result("a"), "played")
+
+    def test_a_player_failure_ends_the_open_item_and_leaves_no_thread_waiting_for_text(self):
+        class Failing(w.Player):
+            def play(self, path, cancelled, item):
+                return "the player failed"
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        rec = Recorder()
+        q = w.Queue(w.FakeVoice(0.01, tmp.name), Failing([]), rec.send, rec.broadcast, stream_idle=30.0)
+        t = threading.Thread(target=q.run, daemon=True)
+        t.start()
+        self.addCleanup(lambda: (q.close(), t.join(2)))
+        before = set(threading.enumerate())
+        q.say(say("x", "One.", stream=True), self.conn)
+        self.assertEqual(rec.result("x"), "failed")
+        until(lambda: not [th for th in threading.enumerate() if th not in before and th.is_alive()], "its threads gone")
+
     def test_a_reply_never_streamed_gets_no_starved_report(self):
         self.q.say(say("w", "One. Two."), self.conn)
         self.assertEqual(self.rec.result("w"), "played")
