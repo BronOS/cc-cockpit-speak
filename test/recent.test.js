@@ -92,3 +92,22 @@ test('the notice: server mode, not installed, installing; none when ready', T, (
   assert.deepEqual(P.notice({ ready: false, unavailable: 'Speak: the worker failed.' }), { text: 'Speak: the worker failed.', settings: true })
   assert.equal(P.notice({ ready: true }), null)
 })
+
+test('a label or text cut at an emoji drops the whole emoji, never half of it', () => {
+  const smile = String.fromCodePoint(0x1f600)
+  const isLone = (s) => {
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i)
+      if (c >= 0xd800 && c <= 0xdbff) {
+        const d = s.charCodeAt(i + 1)
+        if (!(d >= 0xdc00 && d <= 0xdfff)) return true
+        i++
+      } else if (c >= 0xdc00 && c <= 0xdfff) return true
+    }
+    return false
+  }
+  // The cut lands on the emoji's first half: plain() keeps n - 1 units, then an ellipsis.
+  const label = 'x'.repeat(R.MAX_LABEL - 2) + smile + 'more'
+  assert.ok(!isLone(R.plain(label, R.MAX_LABEL)))
+  assert.ok(!isLone(R.body('y'.repeat(98) + smile + 'more', 100)))
+})

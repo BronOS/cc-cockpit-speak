@@ -383,7 +383,11 @@ class Recent(unittest.TestCase):
         self.assertTrue(any(e["ev"] == "dropped" and e.get("reason") == "duplicate" for e in evs))
         self.assertTrue(any(e.get("rid") == "r" and e["ev"] == "play-end" for e in evs))
         a = next(e for e in evs if e.get("id") == "a")
-        self.assertEqual((a["len"], len(a["hash"])), (len(f"{marker}. And more."), 16))
+        self.assertEqual(a["len"], len(f"{marker}. And more."))
+        self.assertNotIn("hash", a)  # no hash of the text: it could confirm a guessed text
+        d = next(e for e in evs if e.get("id") == "dup")
+        self.assertNotIn("key", d)
+        self.assertEqual(d["keyHash"], w.hashlib.sha256(b"k").hexdigest()[:16])
 
     def test_the_log_is_capped_with_one_old_file(self):
         log = w.EventLog(self.logpath + "2")
@@ -397,6 +401,68 @@ class Recent(unittest.TestCase):
         self.assertLessEqual(os.path.getsize(self.logpath + "2"), 2000)
         self.assertTrue(os.path.exists(self.logpath + "2.1"))
         self.assertFalse(os.path.exists(self.logpath + "2.2"))
+
+
+class Deadlines(unittest.TestCase):
+    """A hung voice or player fails its item; the app-wide queue goes on."""
+
+    def run_queue(self, player, **kw):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        rec = Recorder()
+        q = w.Queue(w.FakeVoice(0.01, tmp.name), player, rec.send, rec.broadcast, fake_log=rec.log, **kw)
+        t = threading.Thread(target=q.run, daemon=True)
+        t.start()
+        self.addCleanup(lambda: (q.close(), t.join(2)))
+        return q, rec
+
+    def test_a_voice_that_never_returns_fails_the_item(self):
+        q, rec = self.run_queue(w.Player([]), synth_timeout=0.3)
+        q.say(say("a", "This piece HANGS forever."), None)
+        q.say(say("b", "Next.", tab="t2"), None)
+        self.assertEqual(rec.result("a"), "failed")
+        self.assertEqual(rec.done["a"]["reason"], "the voice took too long")
+        self.assertEqual(rec.result("b"), "played")
+
+    def test_a_stop_while_the_next_piece_hangs_never_waits_for_it(self):
+        q, rec = self.run_queue(w.Player([]))  # the app's 60 s per piece
+        q.say(say("a", "First sentence of the reply is here and long enough to play a while. Then it HANGS."), None)
+        until(lambda: rec.played, "the first piece playing")
+        q.stop(id="a")
+        self.assertEqual(rec.result("a"), "stopped")
+        t0 = time.monotonic()
+        q.say(say("b", "Next.", tab="t2"), None)
+        self.assertEqual(rec.result("b"), "played")
+        self.assertLess(time.monotonic() - t0, 1.5)
+
+    def test_a_voice_load_that_timed_out_fails_later_items_at_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "kokoro-v1.0.onnx").write_bytes(b"")
+            v = w.Voices(d, False, d)  # never preloaded: the load never ends
+            old = w.LOAD_TIMEOUT
+            w.LOAD_TIMEOUT = 0.3
+            try:
+                t0 = time.monotonic()
+                self.assertIn("did not load", v.unavailable("en"))
+                self.assertGreaterEqual(time.monotonic() - t0, 0.3)
+                t1 = time.monotonic()
+                self.assertIn("did not load", v.unavailable("en"))
+                self.assertLess(time.monotonic() - t1, 0.05)
+                v.loaded["en"].set()  # it loaded after all: the voice works again
+                self.assertIsNone(v.unavailable("en"))
+            finally:
+                w.LOAD_TIMEOUT = old
+
+    def test_a_player_that_never_ends_is_killed_after_the_length_and_a_grace(self):
+        hung = [sys.executable, "-c", "import time; time.sleep(60)", "{file}"]
+        q, rec = self.run_queue(w.Player(hung, grace=0.3))
+        t0 = time.monotonic()
+        q.say(say("a", "One."), None)
+        q.say(say("b", "Two.", tab="t2"), None)
+        self.assertEqual(rec.result("a"), "failed")
+        self.assertIn("did not finish", rec.done["a"]["reason"])
+        self.assertEqual(rec.result("b"), "failed")  # the same player: it hangs again, and is killed again
+        self.assertLess(time.monotonic() - t0, 4.0)
 
 
 class Recording(unittest.TestCase):
@@ -418,10 +484,32 @@ class Recording(unittest.TestCase):
                 t.join(2)
             files = sorted(os.listdir(out))
             self.assertEqual(len(files), 2)
+            self.assertEqual(os.stat(out).st_mode & 0o777, 0o700)  # the text as audio: this user's only
+            self.assertTrue(all(os.stat(os.path.join(out, f)).st_mode & 0o777 == 0o600 for f in files))
             self.assertTrue(all(f.endswith("-a.wav") for f in files))
             recs = [json.loads(l) for l in Path(logpath).read_text().splitlines() if '"recorded"' in l]
             self.assertEqual([r["file"] for r in recs], files)
             self.assertTrue(all(r["seconds"] > 0 and r["peak"] == 0.0 for r in recs))  # the fake voice is silence
+
+
+class CheckSocket(unittest.TestCase):
+    def test_the_install_check_binds_the_real_socket_name_first(self):
+        import io
+        from contextlib import redirect_stderr
+        with tempfile.TemporaryDirectory(dir="/tmp") as d:
+            run = os.path.join(d, "run")
+            long_sock = os.path.join(d, "s" * (105 - len(d) - 1))  # 104 bytes: past the limit
+            err = io.StringIO()
+            with redirect_stderr(err):
+                code = w.main(["--check", "--run", run, "--models", d, "--lang", "en", "--socket", long_sock])
+            self.assertEqual(code, 1)
+            self.assertIn("the voice socket cannot be made", err.getvalue())
+            err = io.StringIO()
+            with redirect_stderr(err):
+                code = w.main(["--check", "--run", run, "--models", d, "--lang", "en", "--socket", os.path.join(d, "s.sock")])
+            self.assertEqual(code, 1)  # no voice in this folder: the next step's failure, past the socket
+            self.assertIn("English voice is not installed", err.getvalue())
+            self.assertEqual([n for n in os.listdir(d) if n.startswith("s.sock")], [])  # nothing left behind
 
 
 class Checks(unittest.TestCase):
@@ -623,6 +711,23 @@ class Process(unittest.TestCase):
         self.send(f, {"op": "quit"})
         self.assertEqual(p.wait(DEADLINE), 0)
         self.assertFalse(os.path.exists(rec))
+
+    def test_a_lone_surrogate_in_a_label_or_text_never_stops_the_queue(self):
+        # An emoji cut in half by a UTF-16 slice on the host side arrives as a lone surrogate escape.
+        self.start()
+        _, f = self.client()
+        f.write(b'{"op":"say","id":"a","kind":"reply","tabId":"t1","text":"Done \\ud83d.","lang":"en",'
+                b'"voice":"af_heart","speed":1.0,"label":"Reply \\ud83d"}' + b"\n")
+        f.flush()
+        self.assertIn(self.read_until(f, lambda m: m.get("op") == "done" and m.get("id") == "a")["result"],
+                      ("played", "failed"))
+        self.send(f, {"op": "say", **say("b", "Still here.", tab="t2")})
+        rows = []
+        done = self.read_until(f, lambda m: (rows.append(m["list"]) if m.get("op") == "recent" else None) or
+                               (m.get("op") == "done" and m.get("id") == "b"))
+        self.assertEqual(done["result"], "played")
+        a = next(r for r in rows[-1] if r["id"] == "a")
+        self.assertEqual(a["label"], "Reply " + chr(0xFFFD))
 
     def test_the_socket_is_private(self):
         self.start()

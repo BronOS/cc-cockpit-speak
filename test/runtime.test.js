@@ -7,7 +7,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const { tmp, cleanup, sharedStore, makeCtx, until, sleep, PYTHON } = require('./helpers')
-const { createRuntime, sayMessage } = require('../lib/runtime')
+const { createRuntime, sayMessage, cut } = require('../lib/runtime')
 const inst = require('../lib/install')
 const pins = require('../lib/pins')
 
@@ -604,5 +604,145 @@ test('autopilot: played like an announcement, listed with its tab, not cut off w
     assert.equal(sayMessage({ id: 'x', kind: 'autopilot', tabId: 't', text: 'Hi.', lang: 'en', voice: 'af_heart' }).kind, 'autopilot')
   } finally {
     close()
+  }
+})
+
+// ---------- edges: the socket path and folder, waits, cuts, what a killed worker leaves ----------
+
+function oneWindow(appDataDir, extra = {}) {
+  fakeInstalled(appDataDir)
+  const played = path.join(tmp(), 'played.jsonl')
+  const ctx = makeCtx({ appDataDir, store: sharedStore() })
+  const rt = createRuntime(ctx, {}, { facts: FACTS, python: PYTHON, workerArgs: ['--fake-voice', '0.01', '--fake-log', played], timings: T, playerExists: () => true, ...extra })
+  const readPlayed = () => (fs.existsSync(played) ? fs.readFileSync(played, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [])
+  return { rt, ctx, readPlayed }
+}
+
+function dataDirWithSocketOf(n) {
+  const base = tmp()
+  const pad = n - Buffer.byteLength(base) - 1 - '/runtime/run/s.sock'.length
+  const dir = path.join(base, 'd'.repeat(pad))
+  fs.mkdirSync(dir)
+  return dir
+}
+
+test('a data folder whose socket path is 101 bytes (this Mac\'s real one): the worker starts and speaks', { skip, timeout: 20000 }, async () => {
+  const appDataDir = dataDirWithSocketOf(101)
+  assert.equal(inst.layout(appDataDir, KEY, { env: {} }).socketDir, null, 'in place: nothing in the temp dir')
+  const { rt } = oneWindow(appDataDir, { env: {} })
+  try {
+    await until(() => rt.state().worker === 'up', 'up')
+    assert.equal((await rt.say(reply('a', 'Hello.'))).result, 'played')
+  } finally {
+    rt.close()
+  }
+})
+
+test('a socket folder that is not ours is never connected to and nothing starts', { skip, timeout: 20000 }, async () => {
+  const appDataDir = dataDirWithSocketOf(110) // too long: the socket moves to a folder of its own
+  const tmpdir = tmp()
+  const L = inst.layout(appDataDir, KEY, { tmpdir, env: {} })
+  fs.symlinkSync(tmp(), L.socketDir) // someone's folder in its place
+  const { rt, ctx } = oneWindow(appDataDir, { tmpdir, env: {} })
+  try {
+    await until(() => rt.state().phase === 'error', 'refused')
+    assert.match(rt.state().error, /not this user's own/)
+    await sleep(300)
+    assert.equal(ctx.processes.spawned.length, 0)
+  } finally {
+    rt.close()
+  }
+})
+
+test('a say waiting for the worker to start is stopped by Stop, Pause all or a new prompt in its tab, and never plays', { skip, timeout: 20000 }, async () => {
+  const { rt, readPlayed } = oneWindow(tmp())
+  try {
+    // Asked at once: the worker is still starting.
+    const a = rt.say(reply('a', 'The tab moved on.', 't1'))
+    const b = rt.say(reply('b', 'Paused.', 't2'))
+    const c = rt.say({ id: 'c', key: 'k-c', kind: 'inbox', text: 'Mail.', lang: 'en', voice: 'af_heart', speed: 1 })
+    const keep = rt.say(reply('keep', 'Still wanted.', 't3'))
+    assert.notEqual(rt.state().worker, 'up')
+    rt.stop({ tabId: 't1' }) // the tab's next prompt
+    rt.stop({ id: 'b' })
+    rt.stop({ kind: 'inbox' })
+    assert.deepEqual(await a, { result: 'stopped' })
+    assert.deepEqual(await b, { result: 'stopped' })
+    assert.deepEqual(await c, { result: 'stopped' })
+    assert.equal((await keep).result, 'played')
+    const all = rt.say(reply('d', 'Pause all.', 't4'))
+    rt.stop({})
+    assert.equal((await all).result, 'stopped')
+    assert.deepEqual([...new Set(readPlayed().map((p) => p.id))], ['keep'])
+  } finally {
+    rt.close()
+  }
+})
+
+test('labels and texts are cut by whole characters: an emoji at the cut is dropped, never halved', () => {
+  const smile = String.fromCodePoint(0x1f600)
+  assert.equal(cut('ab' + smile, 3), 'ab')
+  assert.equal(cut('ab' + smile, 4), 'ab' + smile)
+  assert.equal(cut('abc', 3), 'abc')
+  const label = 'x'.repeat(199) + smile + 'tail'
+  const msg = sayMessage({ id: 'i', kind: 'reply', text: 'Hi.', lang: 'en', voice: 'af_heart', label })
+  assert.equal(msg.label, 'x'.repeat(199))
+  const last = msg.label.charCodeAt(msg.label.length - 1)
+  assert.ok(!(last >= 0xd800 && last <= 0xdfff))
+})
+
+test('a window closing mid-reply leaves no piece audio in run/tmp', { skip, timeout: 20000 }, async () => {
+  const appDataDir = tmp()
+  const { rt, ctx } = oneWindow(appDataDir)
+  const L = inst.layout(appDataDir, KEY)
+  await until(() => rt.state().worker === 'up', 'up')
+  const p = rt.say(reply('a', long(80), 't1'))
+  await until(() => fs.readdirSync(path.join(L.run, 'tmp')).length > 0, 'pieces on disk')
+  rt.close()
+  await p
+  await until(() => ctx.processes.spawned.every((x) => x.exited), 'the worker gone')
+  assert.deepEqual(fs.readdirSync(path.join(L.run, 'tmp')), [])
+})
+
+test('close() while a repeat waits for the worker: it fails, never plays', { skip, timeout: 20000 }, async () => {
+  const { rt, ctx } = oneWindow(tmp())
+  try {
+    await until(() => rt.state().worker === 'up', 'up')
+    assert.equal((await rt.say(reply('a', 'Once.'))).result, 'played')
+    await until(() => rt.recent().length === 1, 'listed')
+    ctx.processes.spawned.find((x) => !x.exited).kill()
+    await until(() => rt.state().worker !== 'up', 'down')
+    const r = rt.repeat('a')
+    rt.close()
+    assert.equal((await r).result, 'failed')
+  } finally {
+    rt.close()
+  }
+})
+
+test('an install starts by removing part files a killed install left', { skip }, async () => {
+  const L = inst.layout(tmp(), KEY)
+  for (const d of [L.models, L.dl]) fs.mkdirSync(d, { recursive: true })
+  fs.writeFileSync(path.join(L.models, 'v5_ru.pt.part'), 'half')
+  fs.writeFileSync(path.join(L.dl, 'uv.tar.gz.part'), 'half')
+  fs.writeFileSync(path.join(L.models, 'kept.bin'), 'whole')
+  await assert.rejects(inst.install('ru', { L, key: KEY, processes: makeCtx({ appDataDir: tmp(), store: sharedStore() }).processes }), /English voice first/)
+  assert.deepEqual(fs.readdirSync(L.models), ['kept.bin'])
+  assert.ok(!fs.existsSync(L.dl) || fs.readdirSync(L.dl).length === 0)
+})
+
+test('a data folder too long for its socket: the worker speaks from a moved private folder, and Remove deletes it', { skip, timeout: 20000 }, async () => {
+  const appDataDir = dataDirWithSocketOf(110)
+  const tmpdir = tmp()
+  const L = inst.layout(appDataDir, KEY, { tmpdir, env: {} })
+  const { rt } = oneWindow(appDataDir, { tmpdir, env: {} })
+  try {
+    await until(() => rt.state().worker === 'up', 'up')
+    assert.equal(fs.statSync(L.socketDir).mode & 0o777, 0o700)
+    assert.equal((await rt.say(reply('a', 'Hello.'))).result, 'played')
+    assert.deepEqual(await rt.remove(), { ok: true })
+    assert.ok(!fs.existsSync(L.socketDir))
+  } finally {
+    rt.close()
   }
 })

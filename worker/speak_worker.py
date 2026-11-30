@@ -48,6 +48,10 @@ MAX_LINE = 1024 * 1024  # bytes per message; the host sends at most 64 KiB of te
 MAX_TEXT = 256 * 1024  # characters
 KINDS = ("reply", "inbox", "calendar", "autopilot")
 ANNOUNCEMENTS = ("inbox", "calendar", "autopilot")
+TOO_LONG = object()  # a piece the voice did not make in time
+CANCELLED = object()  # the item was stopped while its piece was being made
+LOAD_TIMEOUT = 180  # seconds for a voice to load; past it the item fails and the queue goes on
+SYNTH_TIMEOUT = 60  # seconds for one piece to be made
 RECENT_MAX = 20  # the Recent panel's list: in this process's memory only, never on disk or in the log
 RECENT_TEXT = 20000  # characters of each row's text sent to the hosts
 OUT_MAX = 8 * 1024 * 1024  # bytes waiting for one connection: past it, that reader is too slow and is dropped
@@ -105,6 +109,7 @@ class Voices:
         self.kokoro = self.silero = None
         self.errors = {}
         self.loaded = {"en": threading.Event(), "ru": threading.Event()}
+        self.load_timed_out = {}
         self.n = 0
 
     def available(self):
@@ -142,7 +147,11 @@ class Voices:
         """Why lang cannot be said, or None."""
         if not self.available()[lang]:
             return "the Russian voices are not installed" if lang == "ru" else "the English voice is not installed"
-        self.loaded[lang].wait()
+        if lang in self.load_timed_out and not self.loaded[lang].is_set():
+            return self.load_timed_out[lang]  # once is enough: later items fail at once until it loads
+        if not self.loaded[lang].wait(LOAD_TIMEOUT):
+            self.load_timed_out[lang] = f"the {'Russian' if lang == 'ru' else 'English'} voice did not load in {LOAD_TIMEOUT} s"
+            return self.load_timed_out[lang]
         return self.errors.get(lang)
 
     def synth(self, text, lang, voice, speed):
@@ -181,6 +190,8 @@ class FakeVoice:
     def synth(self, text, lang, voice, speed):
         if "UNSAYABLE" in text:
             raise ValueError("the fake voice cannot say this")
+        if "HANGS" in text:
+            threading.Event().wait()  # a voice that never returns
         with self.lock:
             self.n += 1
             n = self.n
@@ -227,8 +238,9 @@ class Player:
     logged) and held for its length instead of played, so the order and the timing stay real and nothing is heard.
     switch: that file; a piece is written only while it is there (else held silently, nothing written)."""
 
-    def __init__(self, argv, record=None, log=None, switch=None):
+    def __init__(self, argv, record=None, log=None, switch=None, grace=5.0):
         self.argv, self.record, self.log, self.switch, self.n = argv, record, log, switch, 0
+        self.grace = grace  # a player still running this long after its file's length has hung: it is killed
 
     def play(self, path, cancelled, item=None):
         """Plays path until it ends or cancelled() is true. Returns None, or why it failed."""
@@ -242,11 +254,17 @@ class Player:
                                     stderr=subprocess.DEVNULL)
         except OSError as e:
             return f"cannot start {os.path.basename(argv[0])}: {e.strerror or e}"
+        # A hung player (an audio device gone, a stuck daemon) would hold the app-wide queue for good.
+        deadline = time.monotonic() + wav_seconds(path) + self.grace
         while proc.poll() is None:
             if cancelled():
                 proc.kill()
                 proc.wait()
                 return None
+            if time.monotonic() > deadline:
+                proc.kill()
+                proc.wait()
+                return f"{os.path.basename(argv[0])} did not finish: stopped"
             time.sleep(0.02)
         return None if proc.returncode == 0 else f"{os.path.basename(argv[0])} exited with {proc.returncode}"
 
@@ -258,8 +276,12 @@ class Player:
         safe = re.sub(r"[^A-Za-z0-9_.-]", "_", item.id if item else "piece")[:60]
         dest = os.path.join(self.record, f"{int(time.time() * 1000)}-{self.n:04d}-{safe}.wav")
         try:
-            os.makedirs(self.record, exist_ok=True)
-            shutil.copyfile(path, dest)
+            # The text as audio: a folder and files only this user can read, made new (never through a link).
+            os.makedirs(self.record, mode=0o700, exist_ok=True)
+            os.chmod(self.record, 0o700)
+            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            with os.fdopen(fd, "wb") as out, open(path, "rb") as src:
+                shutil.copyfileobj(src, out)
         except OSError as e:
             return f"cannot record the piece ({e.strerror or e})"
         seconds, peak = wav_facts(dest)
@@ -302,7 +324,8 @@ class Queue:
     """Every rule of the order lives here, under one lock; play() runs on its own thread."""
 
     def __init__(self, voice, player, send, broadcast, max_age=60.0, clock=time.monotonic, fake_log=None, log=None,
-                 wall=time.time):
+                 wall=time.time, synth_timeout=SYNTH_TIMEOUT):
+        self.synth_timeout = synth_timeout
         self.voice, self.player, self.send, self.broadcast = voice, player, send, broadcast
         self.max_age, self.clock, self.fake_log, self.wall = max_age, clock, fake_log, wall
         self.log = log or (lambda *a, **k: None)
@@ -482,7 +505,14 @@ class Queue:
                 # Into current in the same locked step as the take: in between, a stop or a newer reply would find it
                 # in neither list and it would play in full.
                 self.current.append(item)
-            self._play(item)
+            try:
+                self._play(item)
+            except Exception:  # never the play thread: this item ends failed, the queue goes on
+                log_error("play: " + traceback.format_exc(limit=3))
+                with self.cv:
+                    if item in self.current:
+                        self.current.remove(item)
+                    self._answer(item, "failed", "the voice process failed on this item")
 
     def _play(self, item):
         """Plays an item already in current (put there under the lock by whoever took it)."""
@@ -522,7 +552,13 @@ class Queue:
         heard_s, heard_chars = 0.0, 0  # for the estimate of the time left: seconds per character so far
         next_file = self._synth_async(parts[0], item)
         for i in range(len(parts)):
-            path = next_file.wait()
+            path = next_file.wait(cancelled)
+            if path is CANCELLED:
+                break  # next_file is still this piece: discarded below, whenever it comes
+            if path is TOO_LONG:
+                # A hung voice: this item fails and the queue goes on (the stuck thread is a daemon; its file, if it
+                # ever comes, lands in run/tmp, swept at the next start).
+                return "failed", "the voice took too long"
             next_file = self._synth_async(parts[i + 1], item) if i + 1 < len(parts) else None
             if cancelled():
                 remove(path)
@@ -559,7 +595,7 @@ class Queue:
                         break
                     self._play(ann)
         if next_file is not None:
-            remove(next_file.wait())
+            next_file.discard()
         if player_error:
             return "failed", player_error
         if said == 0 and failed and not cancelled():
@@ -580,17 +616,33 @@ class Queue:
 
         threading.Thread(target=make, daemon=True).start()
 
+        timeout = self.synth_timeout
+
         class Pending:
             @staticmethod
-            def wait():
-                box["done"].wait()
+            def wait(cancelled=lambda: False):
+                """The piece's file, None when the voice could not say it, TOO_LONG past the deadline, or CANCELLED
+                as soon as the item is stopped (a stop never waits on a slow or hung voice)."""
+                deadline = time.monotonic() + timeout
+                while not box["done"].wait(0.05):
+                    if cancelled():
+                        return CANCELLED
+                    if time.monotonic() > deadline:
+                        return TOO_LONG
                 return box["path"]
+
+            @staticmethod
+            def discard():
+                """Removes the piece's file whenever it comes, without waiting here (a hung voice never blocks)."""
+                if box["done"].is_set():
+                    return remove(box["path"])
+                threading.Thread(target=lambda: (box["done"].wait(), remove(box["path"])), daemon=True).start()
 
         return Pending
 
 
 def remove(path):
-    if path:
+    if isinstance(path, str) and path:
         try:
             os.unlink(path)
         except OSError:
@@ -617,7 +669,7 @@ def log_error(line):
 
 class EventLog:
     """speak.log: what happened to each item, for checks against the real app. JSON lines, capped at 1 MB with one
-    old file kept. An item is named by id, key, kind, tab, its length and a hash: never its text, nor its label."""
+    old file kept. An item is named by id, kind, tab, a hash of its key and its length: never its text or label."""
 
     CAP = 1024 * 1024
 
@@ -632,13 +684,14 @@ class EventLog:
             entry.update({"id": item.id, "kind": item.kind})
             if item.rid != item.id:
                 entry["rid"] = item.rid
-            for k, v in (("key", item.key), ("tabId", item.tab)):
-                if v is not None:
-                    entry[k] = v
+            if item.tab is not None:
+                entry["tabId"] = item.tab
+            if item.key is not None:
+                # A key names its source (a mail's id, a meeting): only a hash of it, enough to tell two items apart.
+                entry["keyHash"] = hashlib.sha256(item.key.encode("utf-8", "replace")).hexdigest()[:16]
             if item.repeat:
                 entry["repeat"] = True
-            entry["len"] = len(item.text)
-            entry["hash"] = hashlib.sha256(item.text.encode("utf-8")).hexdigest()[:16]
+            entry["len"] = len(item.text)  # the length only: no hash of the text, which could confirm a guess
         entry.update({k: v for k, v in extra.items() if v is not None})
         line = json.dumps(entry, ensure_ascii=False) + "\n"
         with self.lock:
@@ -652,6 +705,15 @@ class EventLog:
                     os.close(fd)
             except OSError:
                 pass
+
+
+# A lone UTF-16 surrogate (an emoji cut in half by a host's slice) decodes from JSON into a str that cannot be
+# encoded as UTF-8: one in a label once made every later broadcast raise. Each one becomes U+FFFD on the way in.
+LONE_SURROGATE = re.compile("[" + chr(0xD800) + "-" + chr(0xDFFF) + "]")
+
+
+def repair(value):
+    return LONE_SURROGATE.sub(chr(0xFFFD), value) if isinstance(value, str) else value
 
 
 # ---------- checking a message ----------
@@ -701,7 +763,9 @@ class Server:
         that stops reading must not stall play and Stop for every window). Past OUT_MAX waiting, conn is dropped."""
         if conn is None:
             return
-        data = (json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8")
+        # "replace": a last guard, since repair() runs on everything a host sends; a send must never raise (it runs in
+        # the play thread and under the queue's lock).
+        data = (json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8", "replace")
         with conn.wlock:
             if conn.dead:
                 return
@@ -739,6 +803,7 @@ class Server:
             self.send(c, msg)
 
     def handle(self, conn, msg):
+        msg = {k: repair(v) for k, v in msg.items()}
         op = msg.get("op")
         if op == "hello":
             conn.hello = True
@@ -890,6 +955,12 @@ def take_lock(run):
     return fd
 
 
+def sibling(address, first):
+    """A name beside address, exactly as long: its first letter replaced (never the same name)."""
+    d, b = os.path.split(address)
+    return os.path.join(d, (first if b[:1] != first else "u") + b[1:])
+
+
 def listen(address):
     if os.name == "nt":
         from multiprocessing.connection import Listener
@@ -900,8 +971,10 @@ def listen(address):
     except FileNotFoundError:
         pass
     # Bound under a temporary name and renamed once listening: the path appears only when a connect can succeed
-    # (between bind and listen a client gets "refused" and would take the worker for dead).
-    temp = f"{address}.{os.getpid()}"
+    # (between bind and listen a client gets "refused" and would take the worker for dead). The name is fixed and as
+    # long as the socket's own (we hold the lock, so no other worker binds it): a longer one, "<socket>.<pid>", did
+    # not fit a 101-byte data folder path that the socket itself fits.
+    temp = sibling(address, "t")
     remove(temp)
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     old = os.umask(0o177)
@@ -918,6 +991,20 @@ def check(args):
     """The install's last step: load the voice and make one sentence, with no sound. Exit 0 and a JSON line."""
     tmp = os.path.join(args.run, "tmp")
     os.makedirs(tmp, exist_ok=True)
+    if args.socket and os.name != "nt":
+        # The worker's own bind, once, on this data folder's real socket path (a running worker keeps the real name:
+        # only the temporary one is bound and removed). A path too long for a socket fails here, not at first use.
+        temp = sibling(args.socket, "c")  # not the worker's own temporary name: one may be starting meanwhile
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            probe.bind(temp)
+            probe.listen(1)
+        except OSError as e:
+            print(f"the voice socket cannot be made at {args.socket} ({e.strerror or e})", file=sys.stderr)
+            return 1
+        finally:
+            probe.close()
+            remove(temp)
     voice = Voices(args.models, args.lang == "ru", tmp)
     t0 = time.monotonic()
     voice.preload()
@@ -982,7 +1069,11 @@ def main(argv=None):
     server = Server(args, lambda send, broadcast: Queue(voice, player, send, broadcast, args.max_age,
                                                         fake_log=fake_log, log=events))
     events("start", pid=os.getpid())
-    accept, close = listen(args.socket)
+    try:
+        accept, close = listen(args.socket)
+    except OSError as e:  # the host shows the last stderr line as the reason
+        print(f"the voice socket cannot be made at {args.socket} ({e.strerror or e})", file=sys.stderr)
+        return 1
     voice.preload()
     threading.Thread(target=server.queue.run, daemon=True).start()
 
