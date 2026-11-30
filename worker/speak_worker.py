@@ -33,6 +33,11 @@ import time
 import traceback
 import wave
 
+# onnxruntime 1.32 carries Microsoft's OneDS telemetry: without this it writes a device id and an event store under
+# ~/Library/Application Support/Microsoft/DeveloperTools (seen on macOS, 2026-11-29), outside the plugin's folder. Set
+# before any voice is imported (the native library reads it at load), here at import so --check gets it too.
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+
 PROTOCOL = 1
 EXIT_LOCKED = 75  # another worker holds the lock: not a failure, the host connects to that one
 MAX_LINE = 1024 * 1024  # bytes per message; the host sends at most 64 KiB of text

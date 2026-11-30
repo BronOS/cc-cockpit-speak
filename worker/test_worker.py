@@ -207,6 +207,9 @@ class QueueRules(unittest.TestCase):
 
 
 class Checks(unittest.TestCase):
+    def test_onnxruntime_telemetry_is_off_before_any_voice_loads(self):
+        self.assertEqual(os.environ.get("ORT_DISABLE_TELEMETRY"), "1")
+
     def test_bad_messages_are_refused(self):
         ok = say("a")
         self.assertIsNone(w.valid_say(ok))

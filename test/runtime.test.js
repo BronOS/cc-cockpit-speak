@@ -156,6 +156,26 @@ test("a window closing takes its worker; the other window starts one and goes on
   }
 })
 
+test('when the worker dies, an unanswered announcement goes to the next one; a reply does not', { skip, timeout: 20000 }, async () => {
+  const { w, readPlayed, close } = windows(1, { workerArgs: [] })
+  const { rt, ctx } = w[0]
+  try {
+    await until(() => rt.state().worker === 'up', 'up')
+    // One long piece: the announcement behind it cannot cut in before the kill.
+    const words = Array.from({ length: 80 }, (_, i) => `word${i}`).join(' ')
+    const r = rt.say(reply('r', `Start. ${words}.`))
+    await until(() => readPlayed().some((p) => p.id === 'r' && p.piece !== 'Start.'), 'the long piece playing')
+    const m = rt.say({ id: 'm', key: 'cal:standup', kind: 'calendar', text: 'Standup in 2 minutes.', lang: 'en', voice: 'af_heart', speed: 1 })
+    await sleep(50)
+    ctx.processes.spawned.find((p) => !p.exited).kill()
+    assert.deepEqual(await r, { result: 'stopped', reason: 'the voice process stopped' })
+    assert.equal((await m).result, 'played')
+    assert.equal(readPlayed().filter((p) => p.id === 'm').length, 1)
+  } finally {
+    close()
+  }
+})
+
 test('an announcement cuts into a reply, which goes on after it', { skip, timeout: 20000 }, async () => {
   const { w, readPlayed, close } = windows(1)
   const rt = w[0].rt
