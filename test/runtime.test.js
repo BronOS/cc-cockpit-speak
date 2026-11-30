@@ -197,6 +197,23 @@ test('remove from a window that does not own the worker: the worker goes, nothin
   }
 })
 
+test('the voices gone under a say that waits for its answer (Remove elsewhere, seen by the poll): it is answered stopped', { skip, timeout: 20000 }, async () => {
+  // Remove deletes the markers first and quits the worker after: a window whose poll lands in between drops its
+  // connection itself, and the worker's answers never reach it.
+  const { w, L, close } = windows(1, { timings: { poll: 100 } })
+  const rt = w[0].rt
+  try {
+    await until(() => rt.state().worker === 'up', 'up')
+    const p = rt.say(reply('s1', 'One.', 't1', { stream: true }))
+    await until(() => w[0].events.playing.some((e) => e.id === 's1'), 'said')
+    for (const lang of ['ru', 'en']) fs.rmSync(L.marker(lang), { force: true })
+    const r = await Promise.race([p, sleep(3000).then(() => ({ result: 'still waiting' }))])
+    assert.equal(r.result, 'stopped')
+  } finally {
+    close()
+  }
+})
+
 test('remove from the window that owns the worker: the same', { skip, timeout: 20000 }, async () => {
   const { w, L, close } = windows(2, { timings: { poll: 5000 } })
   try {
