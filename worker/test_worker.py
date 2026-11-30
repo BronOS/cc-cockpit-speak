@@ -62,6 +62,7 @@ class Recorder:
         self.done = {}
         self.events = []
         self.played = []
+        self.full = []
 
     def send(self, conn, msg):
         with self.lock:
@@ -74,6 +75,7 @@ class Recorder:
     def log(self, entry):
         with self.lock:
             self.played.append((entry["id"], entry["piece"]))
+            self.full.append({k: entry[k] for k in ("lang", "voice", "speed")})
 
     def result(self, id):
         until(lambda: id in self.done, f"an answer for {id}")
@@ -108,8 +110,10 @@ class QueueRules(unittest.TestCase):
         self.q.say(say("a", "One. Two. Three."), None)
         self.assertEqual(self.rec.result("a"), "played")
         self.assertEqual(self.rec.played, [("a", "One."), ("a", "Two. Three.")])
-        playing = [(e["id"], e["playing"]) for e in self.rec.events]
-        self.assertEqual(playing, [("a", True), ("a", False)])
+        edges = [(e["id"], e["playing"]) for e in self.rec.events if e["op"] == "playing" and "piece" not in e]
+        self.assertEqual(edges, [("a", True), ("a", False)])
+        progress = [(e["piece"], e["pieces"]) for e in self.rec.events if e["op"] == "playing" and "piece" in e]
+        self.assertEqual(progress, [(1, 2), (2, 2)])
 
     def test_the_same_key_twice_plays_once(self):
         self.q.say(say("a", "Mail from Anna.", kind="inbox", tab=None, key="k1"), None)
@@ -206,6 +210,154 @@ class QueueRules(unittest.TestCase):
         self.assertIn("Russian", self.rec.done["a"]["reason"])
 
 
+class Recent(unittest.TestCase):
+    """The Recent panel's list, Repeat, Stop of one item, the progress and the event log."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.rec = Recorder()
+        self.voice = w.FakeVoice(0.01, self.tmp.name, ru=True)
+        self.logpath = os.path.join(self.tmp.name, "speak.log")
+        self.events = w.EventLog(self.logpath)
+        self.q = w.Queue(self.voice, w.Player([]), self.rec.send, self.rec.broadcast, max_age=60.0,
+                         fake_log=self.rec.log, log=self.events, wall=lambda: 1000.0)
+        self.thread = threading.Thread(target=self.q.run, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.q.close()
+        self.thread.join(2)
+        self.tmp.cleanup()
+
+    def last_list(self):
+        lists = [e["list"] for e in self.rec.events if e["op"] == "recent"]
+        return lists[-1] if lists else []
+
+    def test_what_played_is_listed_newest_first_with_its_text_and_label(self):
+        self.q.say(say("a", "First reply.", label="Reply one"), None)
+        self.rec.result("a")
+        self.q.say(say("b", "Mail from Anna.", kind="inbox", tab=None, key="k1", label="Mail"), None)
+        self.rec.result("b")
+        until(lambda: [r["id"] for r in self.last_list()] == ["b", "a"] and self.last_list()[1].get("result"))
+        a = self.last_list()[1]
+        self.assertEqual((a["text"], a["label"], a["lang"], a["kind"], a["tabId"], a["at"], a["result"]),
+                         ("First reply.", "Reply one", "en", "reply", "t1", 1000000, "played"))
+        self.assertNotIn("voice", a)  # the panel needs no voice; repeat reads it from the worker's own copy
+
+    def test_at_most_twenty_the_oldest_goes(self):
+        for i in range(21):
+            self.q.say(say(f"r{i}", f"Reply {i}.", tab=f"t{i}"), None)
+        self.rec.result("r20")
+        until(lambda: len(self.last_list()) == 20 and self.last_list()[0]["id"] == "r20")
+        self.assertNotIn("r0", [r["id"] for r in self.last_list()])
+
+    def test_dropped_duplicate_and_sample_are_not_listed_a_stopped_one_is(self):
+        self.q.say(say("a", "Mail.", kind="inbox", tab=None, key="k"), None)
+        self.q.say(say("dup", "Mail.", kind="inbox", tab=None, key="k"), None)
+        self.assertEqual(self.rec.result("dup"), "duplicate")
+        self.rec.result("a")
+        self.q.say(say("s", "", kind="sample", tab=None), None)
+        self.rec.result("s")
+        self.q.say(say("long", " ".join(["Word."] * 200)), None)
+        until(lambda: any(p[0] == "long" for p in self.rec.played))
+        self.q.stop(id="long")
+        self.assertEqual(self.rec.result("long"), "stopped")
+        until(lambda: [(r["id"], r.get("result")) for r in self.last_list()] == [("long", "stopped"), ("a", "played")])
+
+    def test_repeat_plays_the_same_text_voice_lang_and_speed_and_is_never_deduped(self):
+        self.q.say(say("m", "Privet.", kind="inbox", tab=None, key="mail:1", lang="ru", voice="xenia", speed=1.2), None)
+        self.rec.result("m")
+        first = [p for p in self.rec.played if p[0] == "m"]
+        self.q.repeat("rep1", "m", None)
+        self.assertEqual(self.rec.result("rep1"), "played")
+        self.q.repeat("rep2", "m", None)
+        self.assertEqual(self.rec.result("rep2"), "played")
+        self.assertEqual([p for p in self.rec.played if p[0] == "m"], first * 3)
+        self.assertEqual(self.rec.full[-1], {"lang": "ru", "voice": "xenia", "speed": 1.2})
+        self.assertEqual([r["id"] for r in self.last_list()], ["m"])  # still one row
+
+    def test_repeat_of_an_unknown_row_fails(self):
+        self.q.repeat("rep", "nope", None)
+        self.assertEqual(self.rec.result("rep"), "failed")
+
+    def test_stop_of_one_id_leaves_the_queue(self):
+        self.q.say(say("long", " ".join(["Word."] * 200), tab="t1"), None)
+        self.q.say(say("next", "Next one.", tab="t2"), None)
+        until(lambda: any(p[0] == "long" for p in self.rec.played))
+        self.q.stop(id="long")
+        self.assertEqual(self.rec.result("long"), "stopped")
+        self.assertEqual(self.rec.result("next"), "played")
+
+    def test_progress_counts_pieces_and_the_time_left_goes_down(self):
+        text = "Start. " + " ".join(f"Sentence {i} is a little longer than that." for i in range(30))
+        self.q.say(say("a", text), None)
+        self.rec.result("a")
+        prog = [e for e in self.rec.events if e["op"] == "playing" and "piece" in e]
+        self.assertGreater(len(prog), 2)
+        self.assertEqual([e["piece"] for e in prog], list(range(1, len(prog) + 1)))
+        self.assertTrue(all(e["pieces"] == len(prog) for e in prog))
+        # From the second piece on: the first estimate rests on one short sentence's pace alone.
+        lefts = [e["leftMs"] for e in prog][1:]
+        self.assertEqual(lefts, sorted(lefts, reverse=True))
+
+    def test_the_log_names_items_but_never_holds_their_text_or_label(self):
+        marker = "Zebra-marker phrase seven"
+        self.q.say(say("a", f"{marker}. And more.", label=f"{marker} label"), None)
+        self.rec.result("a")
+        self.q.say(say("dup", "x.", kind="inbox", tab=None, key="k"), None)
+        self.q.say(say("dup2", "x.", kind="inbox", tab=None, key="k"), None)
+        self.rec.result("dup2")
+        self.q.repeat("r", "a", None)
+        self.rec.result("r")
+        raw = Path(self.logpath).read_text(encoding="utf-8")
+        self.assertNotIn("Zebra", raw)
+        evs = [json.loads(line) for line in raw.splitlines()]
+        self.assertEqual([e["ev"] for e in evs if e.get("id") == "a" and not e.get("repeat")],
+                         ["say", "queued", "play-start", "play-end"])
+        self.assertTrue(any(e["ev"] == "dropped" and e.get("reason") == "duplicate" for e in evs))
+        self.assertTrue(any(e.get("rid") == "r" and e["ev"] == "play-end" for e in evs))
+        a = next(e for e in evs if e.get("id") == "a")
+        self.assertEqual((a["len"], len(a["hash"])), (len(f"{marker}. And more."), 16))
+
+    def test_the_log_is_capped_with_one_old_file(self):
+        log = w.EventLog(self.logpath + "2")
+        old = w.EventLog.CAP
+        w.EventLog.CAP = 2000
+        try:
+            for i in range(200):
+                log("restart", n=i)
+        finally:
+            w.EventLog.CAP = old
+        self.assertLessEqual(os.path.getsize(self.logpath + "2"), 2000)
+        self.assertTrue(os.path.exists(self.logpath + "2.1"))
+        self.assertFalse(os.path.exists(self.logpath + "2.2"))
+
+
+class Recording(unittest.TestCase):
+    def test_a_recorder_writes_each_piece_and_logs_its_length_and_peak(self):
+        with tempfile.TemporaryDirectory() as d:
+            rec = Recorder()
+            out = os.path.join(d, "rec")
+            logpath = os.path.join(d, "speak.log")
+            events = w.EventLog(logpath)
+            q = w.Queue(w.FakeVoice(0.01, d), w.Player(["never-run", "{file}"], record=out, log=events),
+                        rec.send, rec.broadcast, log=events)
+            t = threading.Thread(target=q.run, daemon=True)
+            t.start()
+            try:
+                q.say(say("a", "One. Two. Three."), None)
+                self.assertEqual(rec.result("a"), "played")
+            finally:
+                q.close()
+                t.join(2)
+            files = sorted(os.listdir(out))
+            self.assertEqual(len(files), 2)
+            self.assertTrue(all(f.endswith("-a.wav") for f in files))
+            recs = [json.loads(l) for l in Path(logpath).read_text().splitlines() if '"recorded"' in l]
+            self.assertEqual([r["file"] for r in recs], files)
+            self.assertTrue(all(r["seconds"] > 0 and r["peak"] == 0.0 for r in recs))  # the fake voice is silence
+
+
 class Checks(unittest.TestCase):
     def test_onnxruntime_telemetry_is_off_before_any_voice_loads(self):
         self.assertEqual(os.environ.get("ORT_DISABLE_TELEMETRY"), "1")
@@ -216,6 +368,39 @@ class Checks(unittest.TestCase):
         for bad in ({"id": ""}, {"kind": "shell"}, {"lang": "de"}, {"voice": "../x"}, {"speed": 9},
                     {"speed": True}, {"text": " "}, {"text": "x" * (w.MAX_TEXT + 1)}, {"key": 3}, {"stamp": "1"}):
             self.assertIsNotNone(w.valid_say({**ok, **bad}), bad)
+
+
+class SlowReader(unittest.TestCase):
+    def test_a_reader_past_the_cap_is_dropped_and_its_thread_ends(self):
+        with tempfile.TemporaryDirectory() as d:
+            q = None
+            old = w.OUT_MAX
+            w.OUT_MAX = 64 * 1024
+            try:
+                import types
+                server = w.Server(types.SimpleNamespace(record=None), lambda send, broadcast: w.Queue(w.FakeVoice(0.01, d), w.Player([]), send, broadcast))
+                q = server.queue
+                ours, theirs = socket.socketpair()
+                theirs.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                conn = w.SocketConn(ours)
+                reader = threading.Thread(target=server.serve_conn, args=(conn,), daemon=True)
+                reader.start()
+                theirs.sendall(b'{"op":"hello","protocol":1}\n')
+                until(lambda: conn.hello, "hello")
+                for _ in range(40):  # never read by theirs
+                    server.broadcast({"op": "recent", "list": [{"text": "x" * 4000}]})
+                until(lambda: conn.dead, "dropped past the cap")
+                reader.join(DEADLINE)
+                self.assertFalse(reader.is_alive(), "the reader thread still blocked in recv")
+                theirs.settimeout(DEADLINE)
+                end = time.monotonic() + DEADLINE
+                while theirs.recv(65536):  # what was sent before the drop, then the end
+                    self.assertLess(time.monotonic(), end)
+                theirs.close()
+            finally:
+                w.OUT_MAX = old
+                if q:
+                    q.close()
 
 
 class Process(unittest.TestCase):
@@ -245,10 +430,10 @@ class Process(unittest.TestCase):
         import shutil
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def start(self):
+    def start(self, *extra):
         p = subprocess.Popen([sys.executable, "-I", "-B", str(HERE / "speak_worker.py"), "--run", self.run_dir,
                               "--socket", self.sock, "--models", self.tmp, "--fake-voice", "0.01",
-                              "--fake-log", self.log], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              "--fake-log", self.log, *extra], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE)
         self.procs.append(p)
         return p
@@ -315,6 +500,63 @@ class Process(unittest.TestCase):
         self.client()
         p.stdin.close()
         self.assertEqual(p.wait(DEADLINE), 0)
+
+    def send(self, f, msg):
+        f.write((json.dumps(msg) + "\n").encode())
+        f.flush()
+
+    def test_a_host_that_never_reads_stalls_nobody(self):
+        self.start()
+        stuck, _ = self.client()  # says hello, then never reads a byte
+        stuck.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        _, f = self.client()
+        big = " ".join(["Word."] * 3000)  # each row about 18,000 characters: the list grows past 300 KB
+        for i in range(20):
+            self.send(f, {"op": "say", **say(f"r{i}", f"Reply {i}. {big}", tab=f"t{i}")})
+            self.read_until(f, lambda m: m.get("op") == "playing" and m.get("id") == f"r{i}")
+            self.send(f, {"op": "stop", "id": f"r{i}"})
+            t0 = time.monotonic()
+            done = self.read_until(f, lambda m: m.get("op") == "done" and m.get("id") == f"r{i}")
+            self.assertEqual(done["result"], "stopped")
+            self.assertLess(time.monotonic() - t0, 1.0, f"stop {i} landed late")
+
+    def test_a_host_that_connects_mid_item_gets_the_list_and_the_progress(self):
+        self.start()
+        _, a = self.client()
+        self.send(a, {"op": "say", **say("long", "Start. " + " ".join(f"Sentence {i} here." for i in range(60)))})
+        self.read_until(a, lambda m: m.get("op") == "playing" and m.get("piece", 0) >= 2)
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(DEADLINE)
+        s.connect(self.sock)
+        b = s.makefile("rwb")
+        self.socks += [b, s]
+        self.send(b, {"op": "hello", "protocol": 1})
+        hello = json.loads(b.readline())
+        self.assertEqual((hello["queue"], hello["recording"]), (0, False))
+        self.assertEqual(json.loads(b.readline())["op"], "recent")
+        now = json.loads(b.readline())
+        self.assertEqual((now["op"], now["id"], now["playing"]), ("playing", "long", True))
+        self.assertGreaterEqual(now["piece"], 2)
+
+    def test_recordings_only_while_the_switch_is_there_and_gone_at_stop(self):
+        rec = os.path.join(self.tmp, "rec")
+        switch = os.path.join(self.tmp, "test-mode.json")
+        Path(switch).write_text('{"recorder": true}')
+        os.makedirs(rec)
+        Path(rec, "left-by-a-killed-worker.wav").write_bytes(b"x")
+        p = self.start("--record", rec, "--record-switch", switch)
+        _, f = self.client()
+        self.assertEqual(os.listdir(rec) if os.path.isdir(rec) else [], [])  # cleared at start
+        self.send(f, {"op": "say", **say("a", "One. Two.")})
+        self.assertEqual(self.read_until(f, lambda m: m.get("op") == "done")["result"], "played")
+        self.assertEqual(len(os.listdir(rec)), 2)
+        os.unlink(switch)
+        self.send(f, {"op": "say", **say("b", "Three. Four.")})
+        self.assertEqual(self.read_until(f, lambda m: m.get("op") == "done")["result"], "played")
+        self.assertEqual(len(os.listdir(rec)), 2)  # held silently, nothing more written
+        self.send(f, {"op": "quit"})
+        self.assertEqual(p.wait(DEADLINE), 0)
+        self.assertFalse(os.path.exists(rec))
 
     def test_the_socket_is_private(self):
         self.start()

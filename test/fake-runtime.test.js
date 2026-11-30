@@ -5,15 +5,16 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const { createFakeRuntime } = require('./fake-runtime')
 
-const KEYS = ['state', 'install', 'cancel', 'remove', 'say', 'stop', 'sample', 'close']
-
 test('the fake has the real runtime\'s members and state shape', () => {
-  const real = require('../lib/runtime')
-  assert.equal(typeof real.createRuntime, 'function')
+  // The real one on a computer it does not support: it starts no worker and touches no file.
+  const real = require('../lib/runtime').createRuntime({}, {}, { facts: { platform: 'none', arch: 'none' } })
+  real.close()
   const { createRuntime, fake } = createFakeRuntime()
   const rt = createRuntime({}, {})
-  assert.deepEqual(Object.keys(rt).sort(), [...KEYS].sort())
-  assert.deepEqual(Object.keys(rt.state()).sort(), ['installing', 'phase', 'player', 'supported', 'voices', 'worker'])
+  assert.deepEqual(Object.keys(rt).sort(), Object.keys(real).sort())
+  const fields = Object.keys(rt.state()).sort()
+  assert.deepEqual(fields, ['installing', 'phase', 'player', 'playing', 'queueLength', 'supported', 'testMode', 'voices', 'worker', 'workerPid'])
+  for (const f of fields) assert.ok(f in real.state() || f === 'installing', `the real state has ${f}`)
   assert.equal(fake.runtime, rt)
 })
 
@@ -44,4 +45,22 @@ test('autoFinish answers every say at once', async () => {
   const { createRuntime } = createFakeRuntime({}, { autoFinish: 'played' })
   const rt = createRuntime({}, {})
   assert.deepEqual(await rt.say({ id: 'a', kind: 'reply', text: 'Hi.', lang: 'en', voice: 'af_heart' }), { result: 'played' })
+})
+
+test('the fake has the Recent list: setRecent calls onRecent, repeat answers only a listed id, stop takes an id', async () => {
+  const { createRuntime, fake } = createFakeRuntime()
+  const lists = []
+  const rt = createRuntime({}, { onRecent: (l) => lists.push(l) })
+  assert.deepEqual(rt.recent(), [])
+  const row = { id: 'r', kind: 'reply', tabId: 't', label: 'Reply', text: 'Done.', lang: 'en', at: 1, result: 'played' }
+  fake.setRecent([row])
+  assert.deepEqual(lists, [[row]])
+  rt.recent()[0].text = 'changed'
+  assert.equal(rt.recent()[0].text, 'Done.') // a copy each call
+  assert.deepEqual(await rt.repeat('r'), { result: 'played' })
+  assert.deepEqual(await rt.repeat('x'), { result: 'failed', reason: 'not in the recent list' })
+  rt.stop({ id: 'r' })
+  assert.deepEqual(fake.calls, [['repeat', 'r'], ['repeat', 'x'], ['stop', { id: 'r' }]])
+  assert.equal(rt.state().workerPid, 4242)
+  assert.equal(rt.state().queueLength, 0)
 })

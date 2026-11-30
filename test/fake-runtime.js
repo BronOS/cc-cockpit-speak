@@ -2,10 +2,12 @@
 // A fake of lib/runtime.js for the host's tests: the same shape as createRuntime, no Python, no sound.
 //
 //   const { createRuntime, fake } = createFakeRuntime({ phase: 'ready' })
-//   createRuntime(ctx, { onState, onPlaying })   // what the host calls; returns fake.runtime
+//   createRuntime(ctx, { onState, onPlaying, onRecent })   // what the host calls; returns fake.runtime
 //   fake.calls                                    // [['say', req], ['stop', req], ['install', req], ...] in order
 //   fake.setState({ phase: 'installing', installing: { lang: 'en', step: 'models', done: 1, total: 2 } })
-//   fake.playing({ id, tabId, playing })          // as the worker's broadcast
+//   fake.playing({ id, tabId, playing, piece?, pieces?, leftMs? })   // as the worker's broadcast
+//   fake.setRecent([{ id, kind, label, text, lang, at, result? }])   // the list recent() returns; calls onRecent
+//   fake.repeatResult                             // what repeat(id) of a listed id resolves (default played)
 //   fake.finish(id, 'played' | ..., reason?)      // answers a pending say; or { autoFinish: 'played' } answers at once
 //
 // say() checks its request like the real one (lib/runtime.js sayMessage) and never rejects.
@@ -19,11 +21,16 @@ const READY = Object.freeze({
   worker: 'up',
   player: 'afplay',
   supported: true,
+  workerPid: 4242,
+  queueLength: 0,
+  playing: null,
+  testMode: false,
 })
 
 function createFakeRuntime(initial = {}, { autoFinish = null } = {}) {
   let st = { ...READY, ...initial }
-  let listeners = { onState: null, onPlaying: null }
+  let listeners = { onState: null, onPlaying: null, onRecent: null }
+  let list = []
   const calls = []
   const pending = new Map()
   let closed = false
@@ -55,6 +62,15 @@ function createFakeRuntime(initial = {}, { autoFinish = null } = {}) {
     stop(req = {}) {
       calls.push(['stop', req])
     },
+    recent() {
+      return list.map((r) => ({ ...r }))
+    },
+    repeat(id) {
+      calls.push(['repeat', id])
+      if (!list.some((r) => r.id === id)) return Promise.resolve({ result: 'failed', reason: 'not in the recent list' })
+      if (closed) return Promise.resolve({ result: 'failed', reason: 'the runtime is closed' })
+      return Promise.resolve(fake.repeatResult)
+    },
     sample(req = {}) {
       calls.push(['sample', req])
       return Promise.resolve({ result: 'played' })
@@ -71,6 +87,11 @@ function createFakeRuntime(initial = {}, { autoFinish = null } = {}) {
     runtime,
     calls,
     installResult: { ok: true },
+    repeatResult: { result: 'played' },
+    setRecent(rows) {
+      list = rows.map((r) => ({ ...r }))
+      if (listeners.onRecent) listeners.onRecent(runtime.recent())
+    },
     pending: () => [...pending.keys()],
     setState(patch) {
       st = { ...st, ...patch }
@@ -88,7 +109,7 @@ function createFakeRuntime(initial = {}, { autoFinish = null } = {}) {
   }
 
   function createRuntime(ctx, l = {}) {
-    listeners = { onState: l.onState || null, onPlaying: l.onPlaying || null }
+    listeners = { onState: l.onState || null, onPlaying: l.onPlaying || null, onRecent: l.onRecent || null }
     fake.ctx = ctx
     return runtime
   }

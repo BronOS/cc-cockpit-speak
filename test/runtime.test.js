@@ -35,12 +35,12 @@ function windows(n, { russian = false, workerArgs = [], timings = {} } = {}) {
   const appDataDir = tmp()
   const L = fakeInstalled(appDataDir, russian)
   const store = sharedStore()
-  const played = path.join(appDataDir, 'played.jsonl')
+  const played = path.join(tmp(), 'played.jsonl') // outside appDataDir: it holds the pieces' text, the app's files never do
   const out = []
   for (let i = 0; i < n; i++) {
     const ctx = makeCtx({ appDataDir, store })
-    const events = { states: [], playing: [] }
-    const rt = createRuntime(ctx, { onState: (s) => events.states.push(s), onPlaying: (p) => events.playing.push(p) }, {
+    const events = { states: [], playing: [], recent: [] }
+    const rt = createRuntime(ctx, { onState: (s) => events.states.push(s), onPlaying: (p) => events.playing.push(p), onRecent: (l) => events.recent.push(l) }, {
       facts: FACTS,
       python: PYTHON,
       workerArgs: ['--fake-voice', '0.01', '--fake-log', played, ...workerArgs],
@@ -50,7 +50,7 @@ function windows(n, { russian = false, workerArgs = [], timings = {} } = {}) {
     out.push({ rt, ctx, events })
   }
   const readPlayed = () => (fs.existsSync(played) ? fs.readFileSync(played, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [])
-  return { w: out, L, store, readPlayed, close: () => out.forEach((x) => x.rt.close()) }
+  return { w: out, L, appDataDir, store, readPlayed, close: () => out.forEach((x) => x.rt.close()) }
 }
 
 const reply = (id, text, tabId = 't1', extra = {}) => ({ id, kind: 'reply', tabId, text, lang: 'en', voice: 'af_heart', speed: 1, ...extra })
@@ -283,4 +283,307 @@ test('sayMessage refuses what the worker would not take', () => {
     assert.equal(typeof sayMessage({ ...ok, ...bad }), 'string', JSON.stringify(bad))
   }
   assert.equal(sayMessage({ ...ok, speed: undefined }).speed, 1)
+})
+
+// ---------- the Recent panel's part ----------
+
+const mail = (id, key, text, extra = {}) => ({ id, key, kind: 'inbox', text, lang: 'en', voice: 'af_heart', speed: 1, ...extra })
+const ids = (list) => list.map((r) => r.id)
+
+test('what is said in two windows is listed in both, newest first, with its label and text', { skip, timeout: 20000 }, async () => {
+  const { w, close } = windows(2)
+  try {
+    await until(() => w.every((x) => x.rt.state().worker === 'up'), 'both up')
+    assert.equal((await w[0].rt.say(reply('r', 'The tests pass.', 't1', { label: 'Reply · speak / runtime' }))).result, 'played')
+    assert.equal((await w[1].rt.say(mail('m', 'inbox:1', 'Mail from Anna.', { label: 'Mail from Anna' }))).result, 'played')
+    assert.equal((await w[1].rt.say({ id: 'c', key: 'cal:1', kind: 'calendar', text: 'Standup in 2 minutes.', lang: 'en', voice: 'af_heart', speed: 1, label: 'Standup in 2 minutes.' })).result, 'played')
+    await until(() => w.every((x) => ids(x.rt.recent()).join() === 'c,m,r' && x.rt.recent().every((row) => row.result === 'played')), 'both lists')
+    for (const x of w) {
+      const r = x.rt.recent()[2]
+      assert.deepEqual({ ...r, at: typeof r.at }, { id: 'r', kind: 'reply', tabId: 't1', label: 'Reply · speak / runtime', text: 'The tests pass.', lang: 'en', at: 'number', result: 'played' })
+      assert.ok(x.events.recent.length > 0, 'onRecent called')
+    }
+  } finally {
+    close()
+  }
+})
+
+test('a 21st item drops the oldest', { skip, timeout: 30000 }, async () => {
+  const { w, close } = windows(1)
+  const rt = w[0].rt
+  try {
+    await until(() => rt.state().worker === 'up', 'up')
+    for (let i = 0; i < 21; i++) assert.equal((await rt.say(reply(`r${i}`, `Reply ${i}.`, `t${i}`))).result, 'played')
+    await until(() => rt.recent().length === 20 && rt.recent()[0].id === 'r20' && rt.recent()[0].result, 'twenty')
+    assert.ok(!ids(rt.recent()).includes('r0'))
+  } finally {
+    close()
+  }
+})
+
+test('repeat replays the exact text, lang, voice and speed; never deduped; an unknown id fails', { skip, timeout: 20000 }, async () => {
+  const { w, readPlayed, close } = windows(1, { russian: true })
+  const rt = w[0].rt
+  try {
+    await until(() => rt.state().worker === 'up', 'up')
+    const said = { id: 't', key: 'reply:t1:9', kind: 'reply', tabId: 't1', text: 'Privet. Vse testy proshli.', lang: 'ru', voice: 'baya', speed: 1.3 }
+    assert.equal((await rt.say(said)).result, 'played')
+    await until(() => rt.recent()[0] && rt.recent()[0].result === 'played', 'listed')
+    const first = readPlayed().filter((p) => p.id === 't')
+    assert.deepEqual(await rt.repeat('t'), { result: 'played' })
+    assert.deepEqual(await rt.repeat('t'), { result: 'played' })
+    const all = readPlayed().filter((p) => p.id === 't')
+    assert.equal(all.length, first.length * 3)
+    for (const p of all) assert.deepEqual([p.lang, p.voice, p.speed], ['ru', 'baya', 1.3])
+    assert.deepEqual(all.map((p) => p.piece), [...first, ...first, ...first].map((p) => p.piece))
+    assert.deepEqual(ids(rt.recent()), ['t'])
+    assert.deepEqual(await rt.repeat('nope'), { result: 'failed', reason: 'not in the recent list' })
+  } finally {
+    close()
+  }
+})
+
+test('stop({ id }) stops the playing item at once; the next queued item plays', { skip, timeout: 20000 }, async () => {
+  const { w, close } = windows(1)
+  const rt = w[0].rt
+  try {
+    await until(() => rt.state().worker === 'up', 'up')
+    const a = rt.say(reply('a', long(80), 't1'))
+    const b = rt.say(reply('b', 'Next in line.', 't2'))
+    await until(() => w[0].events.playing.some((p) => p.id === 'a' && p.playing), 'a playing')
+    const t0 = Date.now()
+    rt.stop({ id: 'a' })
+    assert.equal((await a).result, 'stopped')
+    assert.ok(Date.now() - t0 < 1000, 'at once')
+    assert.equal((await b).result, 'played')
+    await until(() => (rt.recent().find((r) => r.id === 'a') || {}).result === 'stopped', 'listed as stopped')
+  } finally {
+    close()
+  }
+})
+
+test('progress: piece n of m and a time left; the state has the worker pid and the queue length', { skip, timeout: 20000 }, async () => {
+  const { w, close } = windows(1)
+  const rt = w[0].rt
+  try {
+    await until(() => rt.state().worker === 'up', 'up')
+    const pid = w[0].ctx.processes.spawned.find((p) => !p.exited).pid
+    assert.equal(rt.state().workerPid, pid)
+    assert.equal(rt.state().queueLength, 0)
+    const a = rt.say(reply('a', long(40), 't1'))
+    const b = rt.say(reply('b', 'Waits.', 't2'))
+    await until(() => rt.state().queueLength === 1, 'one waiting')
+    await a
+    await b
+    await until(() => rt.state().queueLength === 0, 'none waiting')
+    const prog = w[0].events.playing.filter((p) => p.id === 'a' && p.piece)
+    assert.ok(prog.length > 1)
+    assert.deepEqual(prog.map((p) => p.piece), prog.map((_, i) => i + 1))
+    assert.ok(prog.every((p) => p.pieces === prog.length && Number.isInteger(p.leftMs) && p.leftMs >= 0))
+  } finally {
+    close()
+  }
+})
+
+test('no text in speak.log or any file under appDataDir; the list is gone when the worker stops', { skip, timeout: 20000 }, async () => {
+  const marker = 'Quokka marker phrase'
+  const { w, appDataDir, close } = windows(1)
+  const rt = w[0].rt
+  try {
+    await until(() => rt.state().worker === 'up', 'up')
+    assert.equal((await rt.say(reply('a', `${marker} one. And more.`, 't1', { label: `${marker} label` }))).result, 'played')
+    assert.equal((await rt.repeat('a')).result, 'played')
+    // The failure path too: a piece the voice cannot say (its error goes to the worker's own log).
+    const u = await rt.say(reply('u', `${marker} UNSAYABLE.`, 't2'))
+    assert.equal(u.result, 'failed')
+    assert.ok(!JSON.stringify(u).includes('Quokka'), 'the reason names no text')
+    const files = []
+    const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).forEach((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : e.isFile() && files.push(path.join(d, e.name))))
+    walk(appDataDir)
+    const log = path.join(appDataDir, 'speak.log')
+    assert.ok(files.includes(log), 'speak.log written')
+    for (const f of files) assert.ok(!fs.readFileSync(f).includes('Quokka'), `text in ${path.relative(appDataDir, f)}`)
+    const evs = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+    assert.ok(['say', 'queued', 'play-start', 'play-end'].every((ev) => evs.some((e) => e.ev === ev && e.id === 'a')))
+    w[0].ctx.processes.spawned.find((p) => !p.exited).kill()
+    await until(() => rt.recent().length === 0, 'the list went with the worker')
+    await until(() => rt.state().worker === 'up', 'a new worker')
+    assert.deepEqual(rt.recent(), [])
+    await until(() => fs.readFileSync(log, 'utf8').includes('"restart"'), 'the restart logged')
+  } finally {
+    close()
+  }
+})
+
+test('test-mode.json: recordings instead of sound, only while the file is there; gone at worker stop and by Remove', { skip, timeout: 30000 }, async () => {
+  const { w, appDataDir, close } = windows(1)
+  const rt = w[0].rt
+  const rec = path.join(appDataDir, 'test-recordings')
+  const sw = path.join(appDataDir, 'test-mode.json')
+  const wavs = () => (fs.existsSync(rec) ? fs.readdirSync(rec).filter((f) => f.endsWith('.wav')) : [])
+  try {
+    await until(() => rt.state().worker === 'up', 'up')
+    assert.equal(rt.state().testMode, false)
+    const first = w[0].ctx.processes.spawned.length
+    fs.writeFileSync(sw, JSON.stringify({ recorder: true }))
+    // The worker in the wrong mode goes; the next one records.
+    await until(() => rt.state().testMode === true && rt.state().worker === 'up' && w[0].ctx.processes.spawned.length > first, 'a recording worker')
+    assert.equal((await rt.say(reply('a', 'One. Two.', 't1'))).result, 'played')
+    assert.equal(wavs().length, 2)
+    assert.equal(fs.readFileSync(path.join(rec, wavs()[0])).subarray(0, 4).toString(), 'RIFF')
+    const evs = fs.readFileSync(path.join(appDataDir, 'speak.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+    assert.equal(evs.filter((e) => e.ev === 'recorded' && e.id === 'a').length, 2)
+    // Removed mid-run: nothing more is written, and the worker goes (the next one plays again).
+    const recording = w[0].ctx.processes.spawned.length
+    fs.rmSync(sw)
+    await until(() => rt.state().testMode === false && rt.state().worker === 'up' && w[0].ctx.processes.spawned.length > recording, 'back to playing')
+    assert.deepEqual(wavs(), [], 'the recording worker took its recordings with it')
+    assert.equal((await rt.say(reply('b', 'Three.', 't1'))).result, 'played')
+    assert.deepEqual(wavs(), [])
+    // Remove deletes the recordings and keeps the switch.
+    const playingOne = w[0].ctx.processes.spawned.length
+    fs.writeFileSync(sw, JSON.stringify({ recorder: true }))
+    await until(() => rt.state().testMode === true && rt.state().worker === 'up' && w[0].ctx.processes.spawned.length > playingOne, 'recording again')
+    assert.equal((await rt.say(reply('c', 'Four.', 't1'))).result, 'played')
+    assert.equal(wavs().length, 1)
+    assert.deepEqual(await rt.remove(), { ok: true })
+    assert.ok(!fs.existsSync(rec))
+    assert.ok(fs.existsSync(sw))
+  } finally {
+    close()
+  }
+})
+
+test('a window closing takes the recordings of the worker it ran', { skip, timeout: 20000 }, async () => {
+  const { w, appDataDir, close } = windows(1)
+  fs.writeFileSync(path.join(appDataDir, 'test-mode.json'), '{"recorder": true}')
+  const rt = w[0].rt
+  try {
+    await until(() => rt.state().worker === 'up' && rt.state().testMode, 'up, recording')
+    assert.equal((await rt.say(reply('a', 'One.', 't1'))).result, 'played')
+    assert.ok(fs.readdirSync(path.join(appDataDir, 'test-recordings')).length > 0)
+  } finally {
+    close()
+  }
+  assert.ok(!fs.existsSync(path.join(appDataDir, 'test-recordings')))
+})
+
+test('test mode is only a small regular file saying recorder: true', { skip, timeout: 20000 }, async () => {
+  const appDataDir = tmp()
+  const sw = path.join(appDataDir, 'test-mode.json')
+  const cases = [
+    ['{"recorder": "yes"}', false],
+    ['not json', false],
+    ['{"recorder": true}', true],
+    [JSON.stringify({ recorder: true, pad: 'x'.repeat(5000) }), false],
+  ]
+  for (const [body, want] of cases) {
+    fs.writeFileSync(sw, body)
+    const rt = createRuntime(makeCtx({ appDataDir, store: sharedStore() }), {}, { facts: FACTS, python: PYTHON, timings: T, playerExists: () => true })
+    await until(() => rt.state().phase !== undefined && rt.state().testMode === want, `${body.slice(0, 30)} -> ${want}`)
+    rt.close()
+  }
+  fs.rmSync(sw)
+  fs.writeFileSync(path.join(appDataDir, 'real.json'), '{"recorder": true}')
+  fs.symlinkSync(path.join(appDataDir, 'real.json'), sw)
+  const rt = createRuntime(makeCtx({ appDataDir, store: sharedStore() }), {}, { facts: FACTS, python: PYTHON, timings: T, playerExists: () => true })
+  await sleep(250)
+  assert.equal(rt.state().testMode, false, 'a link is not the switch')
+  rt.close()
+})
+
+test('a window that connects mid-item finds it in state().playing; it clears when the item ends', { skip, timeout: 20000 }, async () => {
+  const { w, close } = windows(1)
+  const rt = w[0].rt
+  let late = null
+  try {
+    await until(() => rt.state().worker === 'up', 'up')
+    const a = rt.say(reply('a', long(40), 't1'))
+    await until(() => rt.state().playing && rt.state().playing.piece >= 2, 'playing, piece 2')
+    const ctx2 = makeCtx({ appDataDir: w[0].ctx.appDataDir, store: sharedStore() })
+    late = createRuntime(ctx2, {}, { facts: FACTS, python: PYTHON, timings: T, playerExists: () => true })
+    await until(() => late.state().playing, 'the late window sees it')
+    const p = late.state().playing
+    assert.deepEqual(Object.keys(p).sort(), ['id', 'leftMs', 'piece', 'pieces', 'tabId'])
+    assert.equal(p.id, 'a')
+    assert.equal(p.tabId, 't1')
+    await a
+    await until(() => rt.state().playing === null && late.state().playing === null, 'cleared in both')
+    const ends = w[0].events.playing.filter((e) => e.id === 'a')
+    assert.equal(ends.at(-1).playing, false)
+    assert.deepEqual(Object.keys(ends.find((e) => e.piece)).sort(), ['id', 'leftMs', 'piece', 'pieces', 'playing', 'tabId'])
+  } finally {
+    if (late) late.close()
+    close()
+  }
+})
+
+test('the backoff measures with the injected clock', { skip, timeout: 20000 }, async () => {
+  // A worker "up" for 10 minutes by the clock dies: not an early death, so it starts again at once.
+  let offset = 0
+  const appDataDir = tmp()
+  fakeInstalled(appDataDir)
+  const ctx = makeCtx({ appDataDir, store: sharedStore() })
+  const rt = createRuntime(ctx, {}, { facts: FACTS, python: PYTHON, workerArgs: ['--fake-voice', '0.01'], timings: { ...T, earlyDeath: 30000, backoffMin: 5000 }, playerExists: () => true, now: () => Date.now() + offset })
+  try {
+    await until(() => rt.state().worker === 'up', 'up')
+    offset = 10 * 60000
+    ctx.processes.spawned.find((p) => !p.exited).kill()
+    await until(() => ctx.processes.spawned.length === 2 && rt.state().worker === 'up', 'restarted at once (no 5 s backoff)')
+    assert.equal(rt.state().error, undefined)
+  } finally {
+    rt.close()
+  }
+})
+
+test("test mode in two windows: a spawn that loses the lock leaves the live worker's recordings alone", { skip, timeout: 30000 }, async () => {
+  const { w, L, appDataDir, store, close } = windows(2)
+  fs.writeFileSync(path.join(appDataDir, 'test-mode.json'), '{"recorder": true}')
+  const rec = path.join(appDataDir, 'test-recordings')
+  let third = null
+  try {
+    await until(() => w.every((x) => x.rt.state().worker === 'up' && x.rt.state().testMode), 'both up, recording')
+    // The switch was written after the start: the first worker goes and a recording one takes over.
+    await until(() => w.flatMap((x) => x.ctx.processes.spawned).length >= 2 && w.every((x) => x.rt.state().worker === 'up'), 'a recording worker')
+    const r = await Promise.all([w[0].rt.say(reply('a', 'One.', 't1')), w[1].rt.say(reply('b', 'Two.', 't2'))])
+    assert.deepEqual(r.map((x) => x.result), ['played', 'played'])
+    const before = fs.readdirSync(rec).sort()
+    assert.equal(before.length, 2)
+    // A third window that cannot reach the socket starts its own worker, which loses the lock.
+    const sockAside = L.socket + '.aside'
+    fs.renameSync(L.socket, sockAside)
+    const ctx3 = makeCtx({ appDataDir, store })
+    third = createRuntime(ctx3, {}, { facts: FACTS, python: PYTHON, workerArgs: ['--fake-voice', '0.01'], timings: T, playerExists: () => true })
+    await until(() => ctx3.processes.spawned.length > 0 && ctx3.processes.spawned[0].exited, 'the third spawn exits')
+    const code = await new Promise((resolve) => ctx3.processes.spawned[0].onExit((e) => resolve(e.code)))
+    assert.equal(code, 75, 'it lost the lock')
+    fs.renameSync(sockAside, L.socket)
+    await until(() => third.state().worker === 'up', 'the third window connects')
+    assert.deepEqual(fs.readdirSync(rec).sort(), before)
+    assert.equal([...w, { ctx: ctx3 }].flatMap((x) => x.ctx.processes.spawned).filter((p) => !p.exited).length, 1)
+  } finally {
+    if (third) third.close()
+    close()
+  }
+})
+
+test('the test switch flipping is a clean stop: no error and no backoff, with the app\'s timings', { skip, timeout: 30000 }, async () => {
+  const { w, appDataDir, close } = windows(1, { timings: { earlyDeath: 30000, backoffMin: 1000, backoffMax: 60000 } })
+  const rt = w[0].rt
+  const sw = path.join(appDataDir, 'test-mode.json')
+  try {
+    await until(() => rt.state().worker === 'up', 'up')
+    for (let i = 0; i < 3; i++) {
+      const n = w[0].ctx.processes.spawned.length
+      const states = w[0].events.states.length
+      if (i % 2 === 0) fs.writeFileSync(sw, '{"recorder": true}')
+      else fs.rmSync(sw)
+      const t0 = Date.now()
+      await until(() => w[0].ctx.processes.spawned.length > n && rt.state().worker === 'up', `flip ${i}`)
+      assert.ok(Date.now() - t0 < 900, `flip ${i} restarted at once (${Date.now() - t0} ms)`)
+      assert.ok(w[0].events.states.slice(states).every((st) => st.phase !== 'error'), 'never an error state')
+    }
+  } finally {
+    close()
+  }
 })
