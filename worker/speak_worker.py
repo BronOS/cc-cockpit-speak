@@ -136,10 +136,13 @@ def kokoro_lang(voice, lang):
     return entry[1]
 
 
-def fit_level(samples, limit=0.98):
-    """Samples scaled down when their peak passes limit. Some Kokoro voices go past full scale (Italian if_sara and
-    Hindi hf_alpha and hm_psi reached 1.17 on plain sentences; no English voice passed 0.99), and the 16-bit file would
-    clip them into a crackle."""
+PEAK = 0.89  # about -1 dBFS: the loudest a piece is written
+
+
+def fit_level(samples, limit=PEAK):
+    """Samples scaled down when their peak passes limit, for both voices. Some Kokoro voices go past full scale
+    (Italian if_sara and Hindi hf_alpha and hm_psi reached 1.17 on plain sentences) and the 16-bit file would clip them
+    into a crackle; Silero pieces reached 0.99. A quieter piece is left as it is (never made louder)."""
     peak = float(abs(samples).max()) if len(samples) else 0.0
     return samples * (limit / peak) if peak > limit else samples
 
@@ -213,7 +216,7 @@ class Voices:
             ssml = f'<speak><prosody rate="{ru_rate(speed)}">{escape(text)}</prosody></speak>'
             audio = self.silero.apply_tts(ssml_text=ssml, speaker=voice, sample_rate=48000, put_accent=True,
                                           put_yo=True)
-            samples, rate = audio.numpy(), 48000
+            samples, rate = fit_level(audio.numpy()), 48000
         else:
             kl = kokoro_lang(voice, lang)
             if kl is None:
