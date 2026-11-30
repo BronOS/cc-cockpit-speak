@@ -22,7 +22,12 @@ function installView(rt) {
       percent,
     }
   }
-  if (rt.phase === 'error') return { mode: 'error', chip: { label: 'Error', off: true }, error: String(rt.error || 'unknown error') }
+  if (rt.phase === 'error') {
+    // Two errors look alike in the runtime's state: the voices are installed but stopped (no player, the worker
+    // failing), or the install itself failed before the English voices were there, which may be at its first step.
+    const installed = !!(rt.voices && rt.voices.en)
+    return { mode: 'error', chip: { label: 'Error', off: true }, error: String(rt.error || 'unknown error'), title: installed ? 'The voices stopped' : 'The install did not finish' }
+  }
   if (rt.phase === 'ready' && rt.voices && rt.voices.en) {
     return { mode: 'ready', chip: { label: rt.worker === 'up' || !rt.worker ? 'Ready' : 'Starting', off: false }, ru: !!rt.voices.ru, player: rt.player || null }
   }

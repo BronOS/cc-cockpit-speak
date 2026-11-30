@@ -103,7 +103,7 @@ function voicesGroup(st, d) {
     const bar = el('div', { class: 'progress' }, el('div', { id: 'bar', style: 'width:' + (v.percent === null ? 30 : v.percent) + '%' }))
     cards.push(el('div', { class: 'cc-settings-row' }, text, el('div', { class: 'cc-settings-control column' }, bar, btn('Cancel', () => ccPanel.post({ type: 'cancel' }), { cls: 'cc-ghost' }))))
   } else if (v.mode === 'error') {
-    cards.push(row('The voices stopped', v.error, [btn('Install again', () => ccPanel.post({ type: 'install', russian: false })), removeButton()]))
+    cards.push(row(v.title, v.error, [btn('Install again', () => ccPanel.post({ type: 'install', russian: false })), removeButton()]))
   } else {
     const ready = true
     cards.push(row('English voice', 'Kokoro. Play reads a sample sentence.', [voiceSelect('en', 'en', st.voices.en || [], d.voices.en, ready), playButton('en', d.voices.en, ready)], 'en'))
