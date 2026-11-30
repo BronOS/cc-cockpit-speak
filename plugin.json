@@ -1,7 +1,7 @@
 {
   "id": "bronos.speak",
   "name": "Speak",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "api": 1,
   "main": "host.js",
   "access": {
