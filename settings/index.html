@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Speak settings</title>
+    <!-- Speak's settings page (contributes.settings.page, app scope): the voices and their install, when to speak,
+      translation, drawn with the app's settings classes (ccc guide style, "Settings page") so it matches the form
+      above it. The page CSP allows script from this plugin's own files only: the logic is in logic.js, the
+      elements in index.js. The rules below only lay out what the component sheet does not (the state chip, the
+      progress bar, the step list), with the theme's tokens. -->
+    <script src="/__sdk/panel.js"></script>
+    <script src="logic.js" defer></script>
+    <script src="index.js" defer></script>
+    <style>
+      body { margin: 0; background: var(--cc-bg); }
+      #error:not(:empty) { padding: var(--cc-space-3) var(--cc-space-4) 0; }
+      #main { padding: var(--cc-space-4) var(--cc-space-4) var(--cc-space-5); max-width: 760px; }
+      .sub-title { color: var(--cc-fg-subtle); margin: 0 0 var(--cc-space-4); }
+      .muted { color: var(--cc-fg-subtle); }
+      .row-inline { display: flex; flex-wrap: wrap; gap: var(--cc-space-2); align-items: center; }
+      .column { display: flex; flex-direction: column; gap: var(--cc-space-2); align-items: flex-end; }
+      .state { display: inline-flex; align-items: center; gap: 6px; font-size: var(--cc-text-s); color: var(--cc-fg-muted); }
+      .state i { width: 7px; height: 7px; border-radius: 50%; background: var(--cc-status-waiting); }
+      .state.off i { background: var(--cc-fg-subtle); }
+      .groups { display: flex; flex-wrap: wrap; gap: var(--cc-space-3); }
+      .groups label, .cc-settings-label input { margin-right: 2px; }
+      .groups label { display: inline-flex; gap: 5px; align-items: center; }
+      .play { min-width: 74px; }
+      select { min-width: 150px; }
+      .progress { height: 6px; border-radius: 3px; background: var(--cc-surface-3); overflow: hidden; width: 260px; }
+      .progress > div { height: 100%; background: var(--cc-accent); transition: width .3s; }
+      .steps { margin: 6px 0 0; padding: 0; list-style: none; color: var(--cc-fg-muted); font-size: var(--cc-text-s); line-height: 1.8; }
+      .steps .now::before { content: "↓ "; color: var(--cc-accent); }
+      @media (prefers-reduced-motion: reduce) { .progress > div { transition: none; } }
+    </style>
+  </head>
+  <body>
+    <div id="error"></div>
+    <div id="main"></div>
+  </body>
+</html>

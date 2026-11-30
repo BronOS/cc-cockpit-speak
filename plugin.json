@@ -1,0 +1,44 @@
+{
+  "id": "bronos.speak",
+  "name": "Speak",
+  "version": "0.1.0",
+  "api": 1,
+  "main": "host.js",
+  "description": "Reads Claude's replies aloud in the tabs where you switch it on (right-click a Claude tab › Read replies aloud), and announces new Inbox items and upcoming meetings, with free voices that run on this computer: Kokoro for English (Apache 2.0) and Silero for Russian (personal, non-commercial use). Optionally translated into Russian by Claude first. Installs its own private Python and models from its settings page; nothing goes into your system. macOS (Apple silicon) and Linux (x64) desktops.",
+  "author": "Oleg Bronzov",
+  "license": "MIT",
+  "contributes": {
+    "tabToggles": [
+      {
+        "id": "speak",
+        "title": "Read replies aloud",
+        "kinds": [
+          "claude"
+        ],
+        "replies": true,
+        "icon": "speaker"
+      }
+    ],
+    "cli": [
+      {
+        "name": "speak",
+        "summary": "Speak: the voices' state, what is switched on and the last error; stop what is playing",
+        "usage": "speak [status] | stop | help"
+      }
+    ],
+    "settings": {
+      "page": {
+        "entry": "settings/index.html",
+        "scopes": [
+          "app"
+        ]
+      }
+    }
+  },
+  "services": {
+    "uses": {
+      "inbox": 1,
+      "calendar": 1
+    }
+  }
+}

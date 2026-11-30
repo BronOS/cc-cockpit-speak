@@ -1,6 +1,9 @@
 {
   "name": "cc-cockpit-speak",
+  "version": "0.1.0",
   "private": true,
+  "description": "cc-cockpit plugin: Claude's replies, new Inbox items and upcoming meetings read aloud",
+  "license": "MIT",
   "scripts": {
     "test": "node --test test/"
   }
