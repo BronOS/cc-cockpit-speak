@@ -461,6 +461,17 @@ test('a stream that ends with no result line fails; a result with more than the 
   } finally {
     b.done()
   }
+  for (const mode of ['short-deltas-ws']) {
+    const c = setup({ FAKE_CLAUDE_MODE: mode })
+    try {
+      const { got, p } = streamed(c, 'One is here. Two is here.')
+      const r = await p
+      assert.equal(r.ok, true, r.reason)
+      assert.equal(got.join(' '), cyr('RU(One is here. Two is here.)'), 'the tail is said though the whitespace differs')
+    } finally {
+      c.done()
+    }
+  }
 })
 
 test('a streamed translation past three times its source is cut and the run killed', T, async () => {

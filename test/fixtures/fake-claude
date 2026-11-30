@@ -20,7 +20,8 @@
 // result line with is_error, exit 0), restart (the first sentence, then a second message_start and the answer again),
 // no-partial (no stream events: only the assistant message and the result, as a claude that ignores
 // --include-partial-messages), no-result (the answer up to its first sentence end and a little more, then exit 0 with
-// no result line), short-deltas (the same deltas, then the whole answer in the result line).
+// no result line), short-deltas (the same deltas, then the whole answer in the result line), short-deltas-ws (as
+// short-deltas, its deltas' spaces doubled: the result line's whitespace differs from theirs).
 // Per piece, by a marker in the text it got (a reply's pieces run as separate claude runs), stream-json only:
 // FAKE_CLAUDE_SLOW_ON + FAKE_CLAUDE_SLOW_MS: such a run waits that long before its text; FAKE_CLAUDE_HANG_ON: such a run
 // hangs before its text (31 s, then exits); FAKE_CLAUDE_FAIL_ON: such a run fails before its text (stderr, exit 1),
@@ -137,8 +138,9 @@ async function streamJson(answer, source) {
     await deltas(answer.slice(0, firstEnd + 3))
     process.exit(0)
   }
-  if (mode === 'short-deltas') {
-    await deltas(answer.slice(0, firstEnd + 3))
+  if (mode === 'short-deltas' || mode === 'short-deltas-ws') {
+    const part = answer.slice(0, firstEnd + 3)
+    await deltas(mode === 'short-deltas-ws' ? part.replace(/ /g, '  ') : part)
     out({ type: 'result', subtype: 'success', is_error: false, result: answer, session_id: 'fake' })
     return
   }
