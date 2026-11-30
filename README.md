@@ -72,8 +72,7 @@ All settings are app-wide and live on Speak's settings page:
 
 The **Speak** panel (a side panel; open it from the panel strip) lists the last 20 things Speak said, from every
 window, newest first. A reply is named by its project (as the app names it) and tab ("Reply · cc-cockpit /
-speak-team"), and an Inbox item
-or a meeting by its sentence.
+speak-team"), and an Inbox item or a meeting by its sentence.
 
 - **What is playing** is on top, with how far along it is and about how long is left. **Stop** stops that item
   only; the next one in the queue plays.
@@ -87,8 +86,9 @@ or a meeting by its sentence.
 - **A click on a row** opens the full text.
 - **Pause all** is the button in the panel's title bar, and the gear beside it opens Speak's settings.
 
-The list lives only in the memory of Speak's voice process. It is never written to disk, the log or the plugin's
-storage, and it is empty after the app restarts.
+The list lives only in the memory of Speak's voice process: never on disk, in a log or in the plugin's storage. It is
+gone when that process stops, for example when the window that started it closes. Repeat plays that copy again on
+this computer's speakers; a translated reply replays the Russian without a new translation.
 
 ## Translation
 
@@ -105,6 +105,10 @@ cent and takes 3 to 8 seconds.
 - `ccc speak status` shows the voices (installed, installing, ready or the error), the voice process, the player, what
   is switched on and the last error. Add `--json` for the same facts as JSON.
 - `ccc speak stop` stops whatever is playing or waiting to be said, in every window.
+- `speak.log` in the plugin's data folder records what happened to each item: said, queued, dropped and why, played,
+  stopped. It names items by id, kind, tab, length and a hash, never the text. It is capped at 1 MB with one old file
+  kept, and Remove deletes it. Translations are in the plugin's own log (`ccc plugin logs bronos.speak`): a start and
+  an end line each, with the model, the result and the time, never the text.
 
 ## Platforms
 
@@ -139,9 +143,12 @@ cent and takes 3 to 8 seconds.
 ## Development
 
 `npm test` runs the plugin's tests (`node --test test/`); the worker's own tests are `npm run test:worker`
-(`python3 -m unittest discover -s worker`: Python 3.10+, a fake voice, no sound). For checks against the real app, a
-file `test-mode.json` in Speak's data folder (`<cockpit data>/plugin-data/_app/bronos.speak/`) holding
-`{ "recorder": true }` makes the voice process write each piece as a WAV under `test-recordings/` there instead of
-playing it. While it is on, `ccc speak status`, the settings page and the panel say "test mode". There is no switch
+(`python3 -m unittest discover -s worker`: Python 3.10+, a fake voice, no sound).
+
+**Test mode** is for checks and never needed in normal use. A file `test-mode.json` in Speak's data folder
+(`<cockpit data>/plugin-data/_app/bronos.speak/`) holding `{ "recorder": true }` makes the voice process write each
+piece as a WAV under `test-recordings/` there instead of playing it. The recordings are the text as audio: they are
+deleted when the voice process stops and by Remove. Delete the file to turn test mode off. While it is on,
+`ccc speak status`, the settings page and the panel say "test mode". There is no switch
 for the `claude` a translation runs: the real app always runs the real one. The tests use a fake `claude` (`test/fixtures/fake-claude`) and a stand-in for
 the voice runtime, and make no sound.
