@@ -377,3 +377,31 @@ for (const mode of ['ok', 'fail']) {
     }
   })
 }
+
+test('each translation logs a start and an end line with the result and ms, never the text; a Repeat logs none', T, async () => {
+  for (const mode of ['ok', 'fail']) {
+    const MARK = 'Platypus-Marker-' + mode
+    const rt = stubRuntime({ voices: { en: true, ru: true } }, { keepRecent: true })
+    const procs = processes({ FAKE_CLAUDE_MODE: mode })
+    const w = windowOf(rt, { procs })
+    try {
+      await w.f.ctx.appStorage.set(SET.KEY, { ...SET.defaults(), translate: { to: 'ru', model: 'haiku', effort: 'default' } })
+      await settle()
+      w.f.reply(reply('a', 'The ' + MARK + ' is done.'))
+      await until(() => rt.says().length === 1)
+      const lines = () => w.f.logs.filter((l) => /translation #\d+ (start|end)/.test(l[1])).map((l) => l[1])
+      const got = lines()
+      assert.equal(got.length, 2, got.join('\n'))
+      assert.match(got[0], /^speak: translation #1 start: reply, haiku\/default, \d+ chars$/)
+      assert.match(got[1], new RegExp('^speak: translation #1 end: ' + (mode === 'ok' ? 'ok' : 'failed') + ', \\d+ ms$'))
+      assert.ok(!JSON.stringify(w.f.logs).includes(MARK), 'the text is never logged')
+      w.f.panel({ type: 'repeat', id: w.f.panelState().recent[0].id })
+      await until(() => rt.repeats().length === 1)
+      await settle(10)
+      assert.equal(lines().length, 2, 'a Repeat translates nothing and logs no translation')
+    } finally {
+      w.speak.dispose()
+      procs.killAll()
+    }
+  }
+})
