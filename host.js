@@ -22,6 +22,7 @@ const { createTranslator, MODELS, EFFORTS } = require('./lib/translate')
 const SET = require('./lib/settings')
 const { createReplies, TOGGLE } = require('./lib/replies')
 const CLI = require('./lib/cli')
+const REC = require('./lib/recent')
 
 const STOPPED_KEY = 'stoppedAt'
 const SETTINGS_POLL_MS = 5000
@@ -29,6 +30,7 @@ const GROUPS_TIMEOUT_MS = 3000
 const MAX_REASON = 120
 const MAX_ERROR = 300
 const DESKTOP_ONLY = 'Speak works in the desktop app only: in server mode the speakers would be the server\'s.'
+const PANEL = 'recent'
 const NO_RUNTIME = 'The voice runtime is missing from this copy of Speak (lib/runtime.js); reinstall the plugin.'
 
 const why = (e) => (e && e.message ? e.message : String(e))
@@ -68,6 +70,14 @@ function createSpeak(ctx, deps = {}) {
   let announcer = null
   const pages = new Set()
   const last = { error: null, result: null }
+  // The Recent panel: the runtime's latest list and what is playing, in memory only (lib/recent.js).
+  let recentList = []
+  let nowPlaying = null
+  let headerPaused = null
+  let lastPanelKey = null
+  const tabNames = new Map()
+  const project = REC.projectName(ctx.projectDir)
+  const hasPanels = !!ctx.panels && typeof ctx.panels.post === 'function' && typeof ctx.panels.onMessage === 'function'
   const serverMode = ctx.serverMode === true
   // Test seams for checks against the real app (never on by default): with BRONOS_SPEAK_TEST=1, an absolute
   // BRONOS_SPEAK_TEST_CLAUDE replaces the claude the translation runs (the runtime reads BRONOS_SPEAK_TEST_PLAYER).
@@ -88,6 +98,7 @@ function createSpeak(ctx, deps = {}) {
     last.error = cut(text, MAX_ERROR)
     log.warn('speak: ' + last.error)
     pushState()
+    pushPanel()
   }
 
   function noteResult(kind, res) {
@@ -108,7 +119,13 @@ function createSpeak(ctx, deps = {}) {
     return v && typeof v === 'object' ? { en: Array.isArray(v.en) ? v.en : [], ru: Array.isArray(v.ru) ? v.ru : [] } : { en: [], ru: [] }
   }
   async function fresh() {
+    const was = cached.paused
     cached = await SET.load(ctx.appStorage, { voices: voices() })
+    if (cached.paused !== was) {
+      // Pause all changed (here, on the settings page or in another window): the panel's header follows.
+      setHeader()
+      pushPanel()
+    }
     return cached
   }
   const state = () => {
@@ -274,6 +291,151 @@ function createSpeak(ctx, deps = {}) {
     }
   }
 
+  // ---- the Recent panel (registered before the server-mode return: there it says why it is empty) ----
+
+  /** The playing item for the card: the playing event joined with the runtime's list (it may play from another window). */
+  function nowView() {
+    if (!nowPlaying) return null
+    const it = recentList.find((x) => x.id === nowPlaying.id)
+    return { ...nowPlaying, kind: it ? it.kind : null, label: it ? it.label : '', text: it ? it.text : '', lang: it ? it.lang : null }
+  }
+
+  /** What the panel shows besides the list and the card; install progress in whole percent. */
+  function panelStatusKey() {
+    const st = serverMode ? null : state()
+    const i = st && st.phase === 'installing' && st.installing
+    const pct = i && Number.isFinite(i.done) && Number.isFinite(i.total) && i.total > 0 ? Math.round((100 * i.done) / i.total) : null
+    return JSON.stringify([ready(), unavailableReason(st), i ? [i.lang, i.step, pct] : null, !!runtime && typeof runtime.repeat === 'function'])
+  }
+
+  function panelMessage() {
+    const st = serverMode ? null : state()
+    const now = nowView()
+    lastPanelKey = panelStatusKey()
+    return {
+      type: 'state',
+      serverMode,
+      testMode,
+      ready: ready(),
+      unavailable: serverMode ? DESKTOP_ONLY : ready() ? null : unavailableReason(st),
+      installing: st && st.phase === 'installing' && st.installing ? st.installing : null,
+      paused: cached.paused === true,
+      repeat: !!runtime && typeof runtime.repeat === 'function',
+      now,
+      recent: recentList,
+      lastError: last.error,
+    }
+  }
+
+  /** Progress of what is playing: the card only, not the 20 texts again. */
+  function pushNow() {
+    if (!hasPanels) return
+    try {
+      ctx.panels.post(PANEL, { type: 'now', now: nowView() })
+    } catch (e) {
+      log.warn('speak: panel: ' + why(e))
+    }
+  }
+
+  function pushPanel() {
+    if (!hasPanels) return
+    try {
+      ctx.panels.post(PANEL, panelMessage())
+    } catch (e) {
+      log.warn('speak: panel: ' + why(e))
+    }
+  }
+
+  /** Pause all in the panel's title bar; its icon says which way a click goes. */
+  function setHeader() {
+    if (!hasPanels || serverMode || typeof ctx.panels.header !== 'function') return
+    const paused = cached.paused === true
+    if (paused === headerPaused) return
+    headerPaused = paused
+    try {
+      ctx.panels.header(
+        PANEL,
+        paused
+          ? { meta: 'paused', actions: [{ id: 'pause', icon: 'icons/play.svg', title: 'Resume (Pause all is on)' }] }
+          : { actions: [{ id: 'pause', icon: 'icons/pause.svg', title: 'Pause all' }] }
+      )
+    } catch (e) {
+      log.warn('speak: panel header: ' + why(e))
+    }
+  }
+
+  async function togglePause() {
+    const s = await fresh()
+    const next = { ...s, paused: !s.paused }
+    await SET.save(ctx.appStorage, next)
+    cached = next
+    if (next.paused) await stopAll()
+    setHeader()
+    pushPanel()
+    pushState()
+  }
+
+  /**
+   * Repeat and Stop name an item by id; only an id the runtime listed (or is playing) goes on, never one from a
+   * list the page holds. Repeat plays even while paused: Pause all stops what Speak says by itself, and a Repeat
+   * is the person asking.
+   */
+  async function onPanelMessage(m, from) {
+    const to = from && typeof from.view === 'string' ? { view: from.view } : undefined
+    const answer = (msg) => {
+      try {
+        ctx.panels.post(PANEL, msg, to)
+      } catch (e) {
+        log.warn('speak: panel: ' + why(e))
+      }
+    }
+    const refuse = (reason) => answer({ type: 'refused', reason: cut(reason, MAX_ERROR) })
+    if (!isObject(m) || typeof m.type !== 'string') return refuse('not a message')
+    if (m.type === 'ready') {
+      await fresh().catch(() => {})
+      setHeader()
+      return answer(panelMessage())
+    }
+    if (serverMode) return refuse(DESKTOP_ONLY)
+    if (!runtime) return refuse(NO_RUNTIME)
+    if (m.type === 'repeat') {
+      if (typeof runtime.repeat !== 'function') return refuse('This copy of the voice runtime cannot repeat; update Speak.')
+      const id = REC.knownId(m, recentList, null)
+      if (!id) return refuse('That item is no longer in the list.')
+      if (!ready()) return refuse(unavailableReason(state()) || 'The voices are not ready')
+      const res = await Promise.resolve(runtime.repeat(id))
+      noteResult('repeat', res)
+      return answer({ type: 'repeated', id, result: res && typeof res.result === 'string' ? res.result : 'played' })
+    }
+    if (m.type === 'stop') {
+      const id = REC.knownId(m, recentList, nowPlaying)
+      if (!id) return refuse('That item is no longer in the list.')
+      runtime.stop({ id })
+      return undefined
+    }
+    return refuse('unknown message: ' + m.type.slice(0, 40))
+  }
+
+  if (hasPanels) {
+    try {
+      keep(
+        ctx.panels.onMessage(PANEL, (m, from) => {
+          onPanelMessage(m, from).catch((e) => fail('panel: ' + why(e)))
+        })
+      )
+      if (typeof ctx.panels.onAction === 'function') {
+        keep(
+          ctx.panels.onAction(PANEL, (id) => {
+            if (serverMode || id !== 'pause') return
+            togglePause().catch((e) => fail('pause: ' + why(e)))
+          })
+        )
+      }
+    } catch (e) {
+      log.warn('speak: panel: ' + why(e))
+    }
+  }
+
   if (serverMode) {
     log.info('speak: server mode, nothing starts (the speakers would be the server\'s)')
     return { dispose, state, replies, last }
@@ -297,10 +459,29 @@ function createSpeak(ctx, deps = {}) {
   function onState(st) {
     updateUnavailable(st)
     pushState()
+    // Nothing plays once the voices or the worker are gone: no playing: false may come for the item on the card.
+    if (nowPlaying && (!st || st.phase !== 'ready' || st.worker === 'down')) {
+      nowPlaying = null
+      pushNow()
+    }
+    // Install progress comes often: the panel gets the state only when what it shows changed.
+    const key = panelStatusKey()
+    if (key !== lastPanelKey) pushPanel()
+  }
+
+  function onRecent(list) {
+    recentList = REC.items(list)
+    pushPanel()
   }
 
   function onPlaying(e) {
-    // Every host hears every window's playing; only this window's tabs get a pulse.
+    // The panel's card shows what plays in any window; only this window's tabs get a pulse.
+    const p = REC.playing(e)
+    if (p) {
+      if (p.playing) nowPlaying = p
+      else if (nowPlaying && nowPlaying.id === p.id) nowPlaying = null
+      pushNow()
+    }
     if (!e || typeof e.tabId !== 'string' || !replies.own(e.tabId)) return
     if (!hasToggles || typeof ctx.tabToggles.setBusy !== 'function') return
     try {
@@ -313,7 +494,7 @@ function createSpeak(ctx, deps = {}) {
   const createRuntime = deps.createRuntime || (optional('./lib/runtime') || {}).createRuntime
   if (typeof createRuntime === 'function') {
     try {
-      runtime = createRuntime(ctx, { onState, onPlaying })
+      runtime = createRuntime(ctx, { onState, onPlaying, onRecent })
     } catch (e) {
       fail('runtime: ' + why(e))
     }
@@ -321,6 +502,16 @@ function createSpeak(ctx, deps = {}) {
     fail(NO_RUNTIME)
   }
   updateUnavailable(state())
+  if (runtime && typeof runtime.recent === 'function') {
+    // The list as it is now (another window may have said things already); a newer onRecent wins.
+    Promise.resolve()
+      .then(() => runtime.recent())
+      .then((list) => {
+        if (!recentList.length) onRecent(list)
+      })
+      .catch((e) => log.warn('speak: recent: ' + why(e)))
+  }
+  setHeader()
 
   // ---- what is said ----
 
@@ -383,6 +574,7 @@ function createSpeak(ctx, deps = {}) {
       const res = await runtime.say({
         id: crypto.randomUUID(),
         kind: 'reply',
+        label: REC.labelFor({ kind: 'reply', project, tab: tabNames.get(r.tabId) }),
         tabId: r.tabId,
         stamp: t.stamp,
         text: plan.text,
@@ -412,6 +604,7 @@ function createSpeak(ctx, deps = {}) {
           id: crypto.randomUUID(),
           key: a.key,
           kind: a.kind,
+          label: REC.labelFor({ kind: a.kind, text: a.text }),
           text: plan.text,
           lang: plan.lang,
           voice: plan.voice,
@@ -458,6 +651,10 @@ function createSpeak(ctx, deps = {}) {
   function onSessions(list) {
     try {
       for (const tabId of replies.sessions(list)) stopTab(tabId)
+      if (Array.isArray(list)) {
+        tabNames.clear()
+        for (const s of list) if (s && typeof s.tabId === 'string') tabNames.set(s.tabId, REC.tabName(s))
+      }
       const n = replies.onCount()
       if (n !== lastCount) {
         lastCount = n

@@ -50,6 +50,22 @@ All settings are app-wide and live on Speak's settings page:
 - **Translation:** off by default. Into Russian, with the model (Haiku, Sonnet, Opus) and the effort you pick, and the
   Russian voice (Xenia by default). Russian becomes available once the Russian voices are installed.
 
+## The Speak panel
+
+The **Speak** panel (a side panel; open it from the panel strip) lists the last 20 things Speak said, from every
+window, newest first. A reply is named by its project and tab ("Reply · cc-cockpit / speak-team"), and an Inbox item
+or a meeting by its sentence.
+
+- **What is playing** is on top, with how far along it is and about how long is left. **Stop** stops that item
+  only; the next one in the queue plays.
+- **Repeat** on a row says it again exactly as it was said, on this computer's speakers. A translated reply is
+  repeated in Russian with no new Claude call. Repeat works while Pause all is on: you asked for it.
+- **A click on a row** opens the full text.
+- **Pause all** is the button in the panel's title bar, and the gear beside it opens Speak's settings.
+
+The list lives only in the memory of Speak's voice process. It is never written to disk, the log or the plugin's
+storage, and it is empty after the app restarts.
+
 ## Translation
 
 When translation is on, everything Speak says is translated first: replies, Inbox items and meetings. The translation
