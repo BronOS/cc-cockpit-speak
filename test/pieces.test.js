@@ -229,6 +229,20 @@ test('a later piece that fails twice ends the reply there, after the pieces befo
   }
 })
 
+test('a later piece that gave sentences and failed twice while waiting its turn: none of them is said', T, async () => {
+  const s = setup({ FAKE_CLAUDE_FAILMID_ON: 'Para 1 starts', FAKE_CLAUDE_SLOW_ON: 'Para 0 starts', FAKE_CLAUDE_SLOW_MS: '700' })
+  try {
+    const { got, job } = s.run(reply(2))
+    const r = await job.done
+    assert.deepEqual([r.ok, r.said], [false, true])
+    assert.match(r.reason, /^piece 2 of 2: failed twice: claude exited with code 1/)
+    assert.deepEqual(order(got), [0])
+    assert.ok(!got.join(' ').includes('Para 1'), got.join(' | '))
+  } finally {
+    s.done()
+  }
+})
+
 test('the 3x cap applies per piece: each is cut, the next follows, and only the last ends with the rest-on-screen sentence', T, async () => {
   const s = setup({ FAKE_CLAUDE_MODE: 'long', FAKE_CLAUDE_CHUNK: '60' })
   try {

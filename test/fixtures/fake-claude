@@ -24,7 +24,8 @@
 // FAKE_CLAUDE_SLOW_ON + FAKE_CLAUDE_SLOW_MS: such a run waits that long before its text; FAKE_CLAUDE_HANG_ON: such a run
 // hangs before its text (31 s, then exits); FAKE_CLAUDE_FAIL_ON: such a run fails before its text (stderr, exit 1),
 // only once when FAKE_CLAUDE_FAIL_ONCE names a file (made by the first failure); FAKE_CLAUDE_LONG_ON: such a run's
-// answer ends with "Bla bla bla." FAKE_CLAUDE_LONG_N times (default 200), as the long mode does for every run.
+// answer ends with "Bla bla bla." FAKE_CLAUDE_LONG_N times (default 200), as the long mode does for every run;
+// FAKE_CLAUDE_FAILMID_ON: such a run fails after its first sentence, as the fail-mid mode does for every run.
 // FAKE_CLAUDE_HELP_DROP: a flag to leave out of --help. FAKE_CLAUDE_ARGV: a file each run appends its argv to (JSON, one
 // line). FAKE_CLAUDE_STDIN: a file each run appends its stdin to (JSON string, one line).
 const fs = require('node:fs')
@@ -126,7 +127,7 @@ async function streamJson(answer, source) {
     await deltas(answer.slice(0, firstEnd))
     return void setTimeout(() => process.exit(0), 31000)
   }
-  if (mode === 'fail-mid') {
+  if (mode === 'fail-mid' || on('FAKE_CLAUDE_FAILMID_ON')) {
     await deltas(answer.slice(0, firstEnd + 3))
     process.stderr.write('Error: the stream broke\n')
     process.exit(1)
