@@ -5,7 +5,10 @@
 // The text comes fenced (<text>\n...\n</text>); the answer is "RU(" + the text inside + ")", or "UNFENCED(" + stdin + ")"
 // when the fence is missing, so a test sees at once that it went. After the fence may come a reminder (a target whose
 // voice reads only its own script): then the answer is in that script, cyr() of test/fixtures/cyr.js ("РУ(" + the text
-// mapped letter by letter, digits and {braced} words left, as a reminder leaves some).
+// mapped letter by letter, digits and {braced} words left, as a reminder leaves some). A word map ask (the fence, then
+// "Words:" and a word per line; --output-format json) answers "word<TAB>spoken" lines (spoken() of cyr.js) in one
+// result line; FAKE_CLAUDE_MAP: ok, fail (stderr, exit 1), hang (31 s, then exits), junk (lines with no tab), latin
+// (spoken forms in Latin letters), extra (an unlisted word's line and a chatty line besides the right ones).
 // --output-format text prints the answer; --output-format stream-json prints the lines the real one prints with
 // --verbose --include-partial-messages: an init line, a message_start, a thinking block (never said), the answer as
 // text_delta events of FAKE_CLAUDE_CHUNK characters (default 5) FAKE_CLAUDE_DELTA_MS apart (default 2), the assistant
@@ -24,7 +27,7 @@
 // FAKE_CLAUDE_HELP_DROP: a flag to leave out of --help. FAKE_CLAUDE_ARGV: a file each run appends its argv to (JSON, one
 // line). FAKE_CLAUDE_STDIN: a file each run appends its stdin to (JSON string, one line).
 const fs = require('node:fs')
-const { cyr } = require('./cyr')
+const { cyr, spoken } = require('./cyr')
 const argv = process.argv.slice(2)
 if (process.env.FAKE_CLAUDE_ARGV) fs.appendFileSync(process.env.FAKE_CLAUDE_ARGV, JSON.stringify(argv) + '\n')
 if (argv[0] === '--help') {
@@ -45,6 +48,7 @@ process.stdin.on('end', () => {
   if (process.env.FAKE_CLAUDE_STDIN) fs.appendFileSync(process.env.FAKE_CLAUDE_STDIN, JSON.stringify(input) + '\n')
   const m = /^<text>\n([\s\S]*)\n<\/text>(?:\n\n([\s\S]*))?$/.exec(input)
   const tail = m ? m[2] || '' : ''
+  if (tail.startsWith('Words:\n')) return void wordMap(tail.slice('Words:\n'.length).split('\n'))
   let answer = m ? 'RU(' + m[1] + ')' : 'UNFENCED(' + input + ')'
   if (mode === 'long') answer += ' ' + 'Bla bla bla. '.repeat(200)
   if (tail.startsWith('Translate the text above')) answer = cyr(answer)
@@ -64,6 +68,19 @@ process.stdin.on('end', () => {
 })
 
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n')
+
+function wordMap(words) {
+  const how = process.env.FAKE_CLAUDE_MAP || 'ok'
+  if (how === 'fail') {
+    process.stderr.write('Error: the map broke\n')
+    process.exit(1)
+  }
+  if (how === 'hang') return void setTimeout(() => process.exit(0), 31000)
+  let lines = words.map((w) => (how === 'junk' ? w + ' = ' + spoken(w) : w + '\t' + (how === 'latin' ? w.toLowerCase() : spoken(w))))
+  if (how === 'extra') lines = ['Вот ответ:', 'Other\tдругое', ...lines]
+  const result = lines.join('\n')
+  out({ type: 'result', subtype: 'success', is_error: false, result, session_id: 'fake', usage: { input_tokens: 3, output_tokens: result.length, cache_read_input_tokens: 50, cache_creation_input_tokens: 0 } })
+}
 const event = (e) => out({ type: 'stream_event', event: e, session_id: 'fake', parent_tool_use_id: null })
 const delta = (index, d) => event({ type: 'content_block_delta', index, delta: d })
 

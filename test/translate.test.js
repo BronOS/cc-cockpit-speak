@@ -543,3 +543,79 @@ test('the reminder after the fence: for a voice that reads only its own script, 
   assert.ok(unreadableIn('ru').test('Mac') && unreadableIn('hi').test('2') && !unreadableIn('ru').test('Мак'))
   assert.equal(unreadableIn('es'), null)
 })
+
+// ---- the word map: what the reminder left, said as words, nothing else changed ----
+
+test('the word map: words by their core, only listed words in Cyrillic of a sane length are taken, each put in place', () => {
+  const { mapWords, parseMap, applyMap, MAP_PROMPTS } = require('../lib/translate')
+  const text = 'Bluetooth на этом Mac, 82 новых коммита (v0.30.0); team-lead. Mac'
+  const words = mapWords(text)
+  assert.deepEqual(words, ['Bluetooth', 'Mac', '82', 'v0.30.0', 'team-lead'])
+  const answer = ['Вот ответ:', 'Bluetooth\tблютус', 'Mac\tмак', '82\tвосемьдесят два', 'v0.30.0\tv ноль', 'team-lead\tтим-лид',
+    'Other\tдругое', 'Mac2\tмак', '82\t' + 'а'.repeat(40), 'team-lead\t'].join('\n')
+  const map = parseMap(answer, words)
+  assert.deepEqual([...map.keys()], ['Bluetooth', 'Mac', '82', 'team-lead'])
+  assert.equal(map.get('82'), 'восемьдесят два', 'the over-long form for 82 is not taken')
+  assert.equal(applyMap(text, map), 'блютус на этом мак, восемьдесят два новых коммита (v0.30.0); тим-лид. мак')
+  assert.ok(MAP_PROMPTS.ru.startsWith('You help a Russian voice that cannot read Latin letters or digits.'))
+  assert.deepEqual(Object.keys(MAP_PROMPTS), ['ru'])
+})
+
+test('fixWords: one json run with the map prompt, the fenced text and the words on stdin; the answer put in place', T, async () => {
+  const s = setup({})
+  const file = s.runs // argv
+  try {
+    const r = await s.tr.fixWords('Это Mac и 2 окна.', PICK)
+    assert.deepEqual([r.ok, r.text, r.fixed], [true, 'Это Мац и два окна.', 2]) // the fake's spoken forms
+    assert.ok(r.usage.output > 0)
+    const argv = file().at(-1)
+    assert.equal(argv[argv.indexOf('--output-format') + 1], 'json')
+    assert.match(argv[argv.indexOf('--system-prompt') + 1], /^You help a Russian voice/)
+    assert.equal(file().filter((a) => a[1] === '--help').length, 0, "the reply's check covers it")
+    assert.equal(s.tr.canFix('ru'), true)
+    assert.equal(s.tr.canFix('hi'), false)
+    assert.equal((await s.tr.fixWords('Mac.', { ...PICK, to: 'es' })).ok, false)
+    assert.deepEqual(await s.tr.fixWords('Всё по-русски.', PICK), { ok: true, text: 'Всё по-русски.', fixed: 0, usage: null })
+  } finally {
+    s.done()
+  }
+})
+
+for (const [how, why] of [
+  ['fail', /claude exited with code 1: Error: the map broke/],
+  ['junk', /no usable line/],
+  ['latin', /no usable line/],
+]) {
+  test(`fixWords: a map that ${how === 'fail' ? 'fails' : 'answers ' + how} leaves the text as it was`, T, async () => {
+    const s = setup({ FAKE_CLAUDE_MAP: how })
+    try {
+      const r = await s.tr.fixWords('Это Mac.', PICK)
+      assert.equal(r.ok, false)
+      assert.match(r.reason, why)
+    } finally {
+      s.done()
+    }
+  })
+}
+
+test('fixWords: an unlisted word and a chatty line are ignored; an abort kills the call', T, async () => {
+  const s = setup({ FAKE_CLAUDE_MAP: 'extra' })
+  try {
+    assert.deepEqual(await s.tr.fixWords('Это Mac.', PICK).then((r) => [r.ok, r.text, r.fixed]), [true, 'Это Мац.', 1])
+  } finally {
+    s.done()
+  }
+  const h = setup({ FAKE_CLAUDE_MAP: 'hang' })
+  try {
+    const ac = new AbortController()
+    const p = h.tr.fixWords('Это Mac.', { ...PICK, signal: ac.signal })
+    await new Promise((r) => setTimeout(r, 300))
+    const t0 = Date.now()
+    ac.abort()
+    assert.deepEqual(await p, { ok: false, reason: 'cancelled', usage: null })
+    assert.ok(Date.now() - t0 < 1000)
+    assert.deepEqual(h.tr.slots(), { live: 0, queued: 0 })
+  } finally {
+    h.done()
+  }
+})

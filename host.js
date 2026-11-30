@@ -727,6 +727,8 @@ function createSpeak(ctx, deps = {}) {
         onText: (text) => {
           chain = chain.then(() => deliver(text)).catch((e) => fail('reply: ' + why(e)))
         },
+        // What the reminder left in Latin letters or digits, said as words before the voice gets it (Russian).
+        fix: translator.canFix(p.to) ? (kept, o) => translator.fixWords(kept, o) : undefined,
         ...(deps.pieceOptions || {}),
       })
       r = await job.done

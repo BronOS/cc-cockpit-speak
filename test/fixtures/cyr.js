@@ -12,4 +12,7 @@ const cyr = (s) =>
     .split(/(\{[^}]*\}|<[^>]*>)/)
     .map((part) => (/^\{[^}]*\}$/.test(part) ? part.slice(1, -1) : /^<[^>]*>$/.test(part) ? part : letters(part)))
     .join('')
-module.exports = { cyr }
+const DIGITS = ['ноль', 'один', 'два', 'три', 'четыре', 'пять', 'шесть', 'семь', 'восемь', 'девять']
+/** The fake word map's spoken form of a word: its letters mapped, each digit a word. */
+const spoken = (w) => letters(String(w)).replace(/[0-9]/g, (d) => DIGITS[d] + ' ').trim()
+module.exports = { cyr, spoken }
