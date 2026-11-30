@@ -1,5 +1,5 @@
 'use strict'
-// A fake of lib/runtime.js for the host's tests: the same shape as createRuntime (design §5.3), no Python, no sound.
+// A fake of lib/runtime.js for the host's tests: the same shape as createRuntime, no Python, no sound.
 //
 //   const { createRuntime, fake } = createFakeRuntime({ phase: 'ready' })
 //   createRuntime(ctx, { onState, onPlaying })   // what the host calls; returns fake.runtime

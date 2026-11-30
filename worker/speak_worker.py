@@ -349,11 +349,13 @@ class Queue:
                         self.cv.wait(0.25)
                 if self.closed:
                     return
+                # Into current in the same locked step as the take: in between, a stop or a newer reply would find it
+                # in neither list and it would play in full.
+                self.current.append(item)
             self._play(item)
 
     def _play(self, item):
-        with self.cv:
-            self.current.append(item)
+        """Plays an item already in current (put there under the lock by whoever took it)."""
         self.broadcast({"op": "playing", "id": item.id, "tabId": item.tab, "kind": item.kind, "playing": True})
         result, reason = "played", None
         try:
@@ -403,6 +405,8 @@ class Queue:
                 while True:
                     with self.cv:
                         ann = self._take(announcements_only=True)
+                        if ann is not None:
+                            self.current.append(ann)
                     if ann is None:
                         break
                     self._play(ann)
