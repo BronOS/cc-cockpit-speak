@@ -210,6 +210,72 @@ class QueueRules(unittest.TestCase):
         self.assertIn("Russian", self.rec.done["a"]["reason"])
 
 
+class Autopilot(unittest.TestCase):
+    """An announcement about the tab Autopilot opened: ordered like the others, tied to that tab for the panel only."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.rec = Recorder()
+        self.clock = [0.0]
+        self.q = w.Queue(w.FakeVoice(0.02, self.tmp.name), w.Player([]), self.rec.send, self.rec.broadcast,
+                         max_age=60.0, clock=lambda: self.clock[0] + time.monotonic(), fake_log=self.rec.log)
+        self.thread = threading.Thread(target=self.q.run, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.q.close()
+        self.thread.join(2)
+        self.tmp.cleanup()
+
+    def ap(self, id, tab="t9", key="ap:run1"):
+        return say(id, "Autopilot is on it: Fix the login page.", kind="autopilot", tab=tab, key=key)
+
+    def test_it_cuts_into_a_reply_after_the_current_piece_then_the_reply_goes_on(self):
+        self.q.say(say("r", "First piece. " + " ".join(f"Sentence {i} here." for i in range(30)), tab="t1"), None)
+        until(lambda: self.rec.played, "the reply's first piece")
+        self.q.say(self.ap("a"), None)
+        self.assertEqual(self.rec.result("a"), "played")
+        self.assertEqual(self.rec.result("r"), "played")
+        ids = [p[0] for p in self.rec.played]
+        self.assertEqual(ids[0], "r")
+        self.assertIn("a", ids)
+        self.assertIn("r", ids[ids.index("a"):])  # the reply goes on after it
+
+    def test_a_reply_of_that_tab_and_a_stop_by_that_tab_leave_it(self):
+        self.q.say(say("long", " ".join(["Word."] * 200), tab="t1"), None)
+        until(lambda: self.rec.played, "something playing")
+        self.q.say(self.ap("a", tab="t9"), None)
+        self.q.say(say("r9", "The new tab's reply.", tab="t9"), None)
+        self.q.stop(tab="t9")  # the tab Autopilot opened starts its turn
+        self.assertEqual(self.rec.result("r9"), "stopped")
+        self.q.stop(tab="t1")
+        self.assertEqual(self.rec.result("long"), "stopped")
+        self.assertEqual(self.rec.result("a"), "played")
+        self.q.say(self.ap("b", key="ap:run2"), None)
+        self.q.stop(tab="t9", kind="autopilot")
+        self.assertEqual(self.rec.result("b"), "stopped")
+
+    def test_queued_past_the_max_age_it_is_dropped_and_a_key_is_said_once(self):
+        self.q.say(say("long", " ".join(["Word."] * 200), tab="t1"), None)
+        until(lambda: self.rec.played, "something playing")
+        self.clock[0] = -120.0  # queued two minutes ago by this clock
+        self.q.say(self.ap("old", key="ap:old"), None)
+        self.clock[0] = 0.0
+        self.q.stop(tab="t1")
+        self.assertEqual(self.rec.result("old"), "dropped")
+        self.q.say(self.ap("a"), None)
+        self.q.say(self.ap("dup"), None)
+        self.assertEqual(self.rec.result("dup"), "duplicate")
+        self.assertEqual(self.rec.result("a"), "played")
+
+    def test_it_is_listed_with_its_tab(self):
+        self.q.say(self.ap("a"), None)
+        self.rec.result("a")
+        until(lambda: [e["list"] for e in self.rec.events if e["op"] == "recent"][-1][0].get("result"), "settled")
+        row = [e["list"] for e in self.rec.events if e["op"] == "recent"][-1][0]
+        self.assertEqual((row["id"], row["kind"], row["tabId"], row["result"]), ("a", "autopilot", "t9", "played"))
+
+
 class Recent(unittest.TestCase):
     """The Recent panel's list, Repeat, Stop of one item, the progress and the event log."""
 

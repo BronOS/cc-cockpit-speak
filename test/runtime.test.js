@@ -587,3 +587,22 @@ test('the test switch flipping is a clean stop: no error and no backoff, with th
     close()
   }
 })
+
+test('autopilot: played like an announcement, listed with its tab, not cut off when that tab starts its turn', { skip, timeout: 20000 }, async () => {
+  const { w, close } = windows(2)
+  try {
+    await until(() => w.every((x) => x.rt.state().worker === 'up'), 'both up')
+    const ap = (id) => ({ id, key: 'ap:run-7', kind: 'autopilot', tabId: 'tab-ap', text: 'Autopilot is on it: Fix the login page.', lang: 'en', voice: 'af_heart', speed: 1, label: 'Autopilot · Fix the login page' })
+    const both = Promise.all([w[0].rt.say(ap('a0')), w[1].rt.say(ap('a1'))])
+    w[0].rt.stop({ tabId: 'tab-ap' }) // the tab it opened starts working at once
+    assert.deepEqual((await both).map((r) => r.result).sort(), ['duplicate', 'played'])
+    await until(() => w.every((x) => x.rt.recent()[0] && x.rt.recent()[0].result === 'played'), 'listed in both')
+    for (const x of w) {
+      const row = x.rt.recent()[0]
+      assert.deepEqual([row.kind, row.tabId, row.label], ['autopilot', 'tab-ap', 'Autopilot · Fix the login page'])
+    }
+    assert.equal(sayMessage({ id: 'x', kind: 'autopilot', tabId: 't', text: 'Hi.', lang: 'en', voice: 'af_heart' }).kind, 'autopilot')
+  } finally {
+    close()
+  }
+})

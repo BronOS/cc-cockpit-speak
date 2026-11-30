@@ -12,7 +12,9 @@ and reached over a local socket (a Unix socket on macOS and Linux, a named pipe 
   announcements (the key makes that safe) but never replies.
 - The queue is the app's, so windows never talk over each other:
     a reply replaces that tab's playing or queued reply; a reply older (stamp) than the tab's newest is dropped;
-    an announcement (inbox, calendar) cuts in after the reply's current piece, then the reply goes on;
+    an announcement (inbox, calendar, autopilot) cuts in after the reply's current piece, then the reply goes on;
+    an autopilot announcement carries the tab Autopilot opened, but a reply of that tab never replaces it, and a stop
+    naming only the tab (its turn started) stops that tab's reply, not the announcement;
     a reply arriving during an announcement waits for it; an announcement queued over --max-age seconds is dropped;
     a key is said once for the worker's life; a sample (the Play button) replaces whatever plays, with no resume.
 - Text arrives cleaned by the host; it is split here with chunks() (the first sentence alone, so speech starts within
@@ -44,7 +46,8 @@ PROTOCOL = 1
 EXIT_LOCKED = 75  # another worker holds the lock: not a failure, the host connects to that one
 MAX_LINE = 1024 * 1024  # bytes per message; the host sends at most 64 KiB of text
 MAX_TEXT = 256 * 1024  # characters
-KINDS = ("reply", "inbox", "calendar")
+KINDS = ("reply", "inbox", "calendar", "autopilot")
+ANNOUNCEMENTS = ("inbox", "calendar", "autopilot")
 RECENT_MAX = 20  # the Recent panel's list: in this process's memory only, never on disk or in the log
 RECENT_TEXT = 20000  # characters of each row's text sent to the hosts
 OUT_MAX = 8 * 1024 * 1024  # bytes waiting for one connection: past it, that reader is too slow and is dropped
@@ -359,7 +362,10 @@ class Queue:
     def stop(self, tab=None, kind=None, id=None):
         with self.cv:
             for item in list(self.current) + list(self.waiting):
-                if (tab is None or item.tab == tab) and (kind is None or item.kind == kind) and (id is None or item.id == id):
+                # A stop by tab alone is the tab's own reading (its turn started, it closed): its reply. An autopilot
+                # announcement carries the tab it opened, which starts a turn at once; it must not cut that off.
+                kind_ok = item.kind == kind if kind is not None else (tab is None or item.kind == "reply")
+                if (tab is None or item.tab == tab) and kind_ok and (id is None or item.id == id):
                     self._end(item, "stopped")
             self._queue_changed()
             self.cv.notify_all()
@@ -393,7 +399,7 @@ class Queue:
 
     def _expire(self):
         now = self.clock()
-        for item in [i for i in self.waiting if i.kind in ("inbox", "calendar")]:
+        for item in [i for i in self.waiting if i.kind in ANNOUNCEMENTS]:
             if now - item.queued_at > self.max_age:
                 self.waiting.remove(item)
                 self.log("dropped", item, reason="waited too long")
@@ -409,7 +415,7 @@ class Queue:
                 self._queue_changed()
                 return i
         for i in self.waiting:
-            if i.kind in ("inbox", "calendar") and not i.repeat:
+            if i.kind in ANNOUNCEMENTS and not i.repeat:
                 self.waiting.remove(i)
                 self._queue_changed()
                 return i
