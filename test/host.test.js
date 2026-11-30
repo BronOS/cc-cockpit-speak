@@ -344,6 +344,18 @@ test('the settings page posts only validated messages', T, async () => {
   }
 })
 
+test("Stop on the sample stops the sample only, not what other windows queued", T, async () => {
+  const s = setup()
+  try {
+    const p = s.f.openPage()
+    p.send({ type: 'stopSample' })
+    await until(() => s.rt.stops().length === 1)
+    assert.deepEqual(s.rt.stops(), [{ kind: 'sample' }])
+  } finally {
+    s.done()
+  }
+})
+
 test('Play calls runtime.sample; install, cancel and remove reach the runtime', T, async () => {
   const s = setup()
   try {

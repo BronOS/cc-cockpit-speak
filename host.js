@@ -260,7 +260,8 @@ function createSpeak(ctx, deps = {}) {
         return page.post({ type: 'played', lang, result: res && typeof res.result === 'string' ? res.result : 'played' })
       }
       case 'stopSample':
-        runtime.stop({})
+        // The sample only: what other windows queued (replies, announcements) goes on.
+        runtime.stop({ kind: 'sample' })
         return undefined
       case 'install': {
         if (typeof m.russian !== 'boolean') return refuse('install needs { russian: true | false }')
