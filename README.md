@@ -13,8 +13,11 @@ Optionally, Claude translates what is said into one of these languages first, wh
   pulses while a reply is read; click it to stop. The next turn in that tab stops the reading, whether it starts from
   your prompt, a room message or a plugin's text. A reply is read for its first 6,000 characters, then "The rest is on
   screen."
-  The switch is yours alone. It is off in every new tab, and no plugin, hook, `ccc` command or guest can turn it on.
-  The app hands Speak a reply's text only from tabs where the switch is on.
+  The switch is yours alone: no plugin, hook, `ccc` command or guest can turn it on. A new tab starts with it off,
+  unless you tick **Turn on in new tabs** under it in the same menu (cockpit 0.30.0 and later). The cockpit keeps that
+  choice, and it applies only to the Claude tabs you open yourself. Tabs a plugin or Claude opens (a team's members,
+  Autopilot's tabs) still start off, so a team run does not read every member aloud. The app hands Speak a reply's
+  text only from tabs where the switch is on.
 - **New Inbox items.** These need the Inbox plugin, with its inbox service. Each item in the groups you pick (Now by
   default) is announced in one sentence, for example "Mail from Anna Petrova: the contract is signed." Items already
   read, done, snoozed or older than 15 minutes are never announced, nor what was there when Inbox started. Each item
