@@ -31,7 +31,7 @@ function fakeInstalled(appDataDir, russian = false) {
   return L
 }
 
-function windows(n, { russian = false, workerArgs = [] } = {}) {
+function windows(n, { russian = false, workerArgs = [], timings = {} } = {}) {
   const appDataDir = tmp()
   const L = fakeInstalled(appDataDir, russian)
   const store = sharedStore()
@@ -44,7 +44,7 @@ function windows(n, { russian = false, workerArgs = [] } = {}) {
       facts: FACTS,
       python: PYTHON,
       workerArgs: ['--fake-voice', '0.01', '--fake-log', played, ...workerArgs],
-      timings: T,
+      timings: { ...T, ...timings },
       playerExists: () => true,
     })
     out.push({ rt, ctx, events })
@@ -171,6 +171,41 @@ test('when the worker dies, an unanswered announcement goes to the next one; a r
     assert.deepEqual(await r, { result: 'stopped', reason: 'the voice process stopped' })
     assert.equal((await m).result, 'played')
     assert.equal(readPlayed().filter((p) => p.id === 'm').length, 1)
+  } finally {
+    close()
+  }
+})
+
+test('remove from a window that does not own the worker: the worker goes, nothing starts again, nothing is left', { skip, timeout: 20000 }, async () => {
+  // The app's poll (2 s), so the owner still believes the voices are installed when its worker goes.
+  const { w, L, close } = windows(2, { timings: { poll: 5000 } })
+  try {
+    await until(() => w.every((x) => x.rt.state().worker === 'up'), 'both up')
+    const owner = w.find((x) => x.ctx.processes.spawned.some((p) => !p.exited))
+    const other = w.find((x) => x !== owner)
+    const played = path.join(path.dirname(L.rt), 'played.jsonl')
+    fs.rmSync(played, { force: true })
+    assert.deepEqual(await other.rt.remove(), { ok: true })
+    await sleep(600) // longer than a poll, a retry and a backoff step: nothing may come back meanwhile
+    const live = w.flatMap((x) => x.ctx.processes.spawned).filter((p) => !p.exited)
+    assert.equal(live.length, 0, 'no worker alive')
+    assert.deepEqual(fs.readdirSync(path.dirname(L.rt)), [])
+    for (const x of w) assert.equal(x.rt.state().phase, 'missing')
+  } finally {
+    close()
+  }
+})
+
+test('remove from the window that owns the worker: the same', { skip, timeout: 20000 }, async () => {
+  const { w, L, close } = windows(2, { timings: { poll: 5000 } })
+  try {
+    await until(() => w.every((x) => x.rt.state().worker === 'up'), 'both up')
+    const owner = w.find((x) => x.ctx.processes.spawned.some((p) => !p.exited))
+    fs.rmSync(path.join(path.dirname(L.rt), 'played.jsonl'), { force: true })
+    assert.deepEqual(await owner.rt.remove(), { ok: true })
+    await sleep(600)
+    assert.equal(w.flatMap((x) => x.ctx.processes.spawned).filter((p) => !p.exited).length, 0, 'no worker alive')
+    assert.deepEqual(fs.readdirSync(path.dirname(L.rt)), [])
   } finally {
     close()
   }
