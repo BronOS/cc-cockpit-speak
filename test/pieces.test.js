@@ -246,15 +246,22 @@ test('a later piece that gave sentences and failed twice while waiting its turn:
 test('the 3x cap applies per piece: each is cut, the next follows, and only the last ends with the rest-on-screen sentence', T, async () => {
   const s = setup({ FAKE_CLAUDE_MODE: 'long', FAKE_CLAUDE_CHUNK: '60' })
   try {
-    const { got, job } = s.run(reply(3))
+    // Pieces of 500, 200 and 700 characters: caps of 1,500, 900 (the floor's) and 2,100, each its own.
+    const lens = [500, 200, 700]
+    const { got, job } = s.run(lens.map((len, i) => para(i, len)).join('\n'))
     const r = await job.done
     assert.equal(r.ok, true)
     assert.equal(r.capped, true)
     assert.ok(got.at(-1).endsWith('El resto está en la pantalla.'))
     assert.equal(got.join(' ').split('El resto').length, 2, 'said once')
     assert.deepEqual(order(got), [0, 1, 2])
-    // Each piece within three times its own length (300 characters here, the floor).
-    for (const part of got.join(' ').split(/(?=RU\(Para)/)) assert.ok(part.length <= 3 * 300 + 1, String(part.length))
+    // Each piece cut close under three times its own length (at a sentence: "Bla bla bla." is 12 characters).
+    const parts = got.join(' ').split(/ (?=RU\(Para)/)
+    assert.equal(parts.length, 3)
+    parts.forEach((part, i) => {
+      const cap = 3 * Math.max(para(i, lens[i]).length, 300)
+      assert.ok(part.length <= cap && part.length > cap - 50, `piece ${i}: ${part.length} of ${cap}`)
+    })
   } finally {
     s.done()
   }
