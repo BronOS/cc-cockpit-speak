@@ -725,9 +725,9 @@ test('a long reply in Russian: translated in pieces with one --help check, said 
     const all = [say.text, ...s.rt.appends().map(([, t]) => t)].join(' ')
     assert.deepEqual(order(all), [0, 1, 2, 3, 4])
     assert.equal(s.spawned.filter((a) => a[1] === '--help').length, 1)
-    assert.equal(runs(s).length, 5) // 5 paragraphs of about 300 characters: one piece each (two would pass 500)
+    assert.equal(runs(s).length, 2) // the head (the first paragraph: 300 characters) and the rest
     const lines = s.f.logs.map(([, m]) => m).filter((l) => /translation #\d+ end/.test(l))
-    assert.match(lines.at(-1), /^speak: translation #\d+ end: ok, \d+ ms, 5 pieces, first sentence \d+ ms$/)
+    assert.match(lines.at(-1), /^speak: translation #\d+ end: ok, \d+ ms, 2 pieces, first sentence \d+ ms$/)
     assert.equal(s.speak.last.error, null)
   } finally {
     s.done()
@@ -759,25 +759,24 @@ for (const [name, act] of [
   ['ccc speak stop', (s) => s.f.ccc(['stop'])],
 ]) {
   test(`${name} kills every running piece of the reply and starts none of its queued ones`, T, async () => {
-    const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_HANG_ON: 'Part' } })
+    // One slot: the head runs (and hangs), the rest waits for the slot.
+    const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_HANG_ON: 'Part' }, translatorOptions: { maxRuns: 1 } })
     try {
       await saveSettings(s.f, RU)
       await settle()
       s.f.sessions([waiting('a'), waiting('b')])
-      // 16 pieces: the opening is said, the next four hang in their slots, the rest wait for one.
-      const opening = 'The opening line is said at once. ' + 'It goes on long enough to be a piece of its own. '.repeat(3)
-      s.f.reply(reply('a', opening + '\n\n' + longReply(16).split('\n\n').slice(1).join('\n\n')))
-      await until(() => s.rt.says().length === 1)
-      await until(() => runs(s).length === 5 && runs(s).filter((c) => alive(c.pid)).length === 4)
+      s.f.reply(reply('a', longReply(4)))
+      await until(() => runs(s).length === 1)
       await settle(150)
-      assert.equal(runs(s).length, 5, 'the opening, four running; the rest queued')
-      const live = runs(s).filter((c) => alive(c.pid))
+      const head = runs(s)[0]
+      assert.ok(alive(head.pid))
+      assert.equal(runs(s).length, 1, 'the head running, the rest queued')
       await act(s)
-      await until(() => live.every((c) => !alive(c.pid)))
-      if (name.startsWith('a newer')) await until(() => s.rt.says().length === 2)
+      await until(() => !alive(head.pid))
+      if (name.startsWith('a newer')) await until(() => s.rt.says().length === 1)
       await settle(300)
-      // None of the queued pieces started (a newer reply's own run is the only new one).
-      assert.equal(runs(s).length, name.startsWith('a newer') ? 6 : 5)
+      // The queued rest never started (a newer reply's own run is the only new one).
+      assert.equal(runs(s).length, name.startsWith('a newer') ? 2 : 1)
       assert.equal(s.speak.last.error, null)
     } finally {
       s.done()
@@ -785,8 +784,9 @@ for (const [name, act] of [
   })
 }
 
+// longReply(3): the head is parts zero and one (one is under 300 characters), the rest is part two.
 test('the voice starved while the next piece gives nothing: the reply ends there after the stall, with why', T, async () => {
-  const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_HANG_ON: 'Part one starts' }, pieceOptions: { starvedMs: 300 } })
+  const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_HANG_ON: 'Part two starts' }, pieceOptions: { starvedMs: 300 } })
   try {
     await saveSettings(s.f, RU)
     s.f.reply(reply('a', longReply(3)))
@@ -803,7 +803,7 @@ test('the voice starved while the next piece gives nothing: the reply ends there
 })
 
 test('a slow piece while the voice is still busy: not cut, and a starved report taken back stops the stall', T, async () => {
-  const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_SLOW_ON: 'Part one starts', FAKE_CLAUDE_SLOW_MS: '900' }, pieceOptions: { starvedMs: 300 } })
+  const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_SLOW_ON: 'Part two starts', FAKE_CLAUDE_SLOW_MS: '900' }, pieceOptions: { starvedMs: 300 } })
   try {
     await saveSettings(s.f, RU)
     s.f.reply(reply('a', longReply(3)))
@@ -832,7 +832,7 @@ test('Russian: a sentence the reminder left with a digit is held back and said w
     const map = s.spawned.filter((a) => a[a.indexOf('--output-format') + 1] === 'json')
     assert.equal(map.length, 1)
     const line = s.f.logs.map(([, m]) => m).filter((l) => /translation #\d+ end/.test(l)).at(-1)
-    assert.match(line, /, 1 piece, first sentence \d+ ms, 1 fixed$/)
+    assert.match(line, /, 1 piece, first sentence \d+ ms, 1 word map$/)
     assert.equal(s.speak.last.error, null)
   } finally {
     s.done()
@@ -847,7 +847,7 @@ test('a word map that fails: the held sentence is said unfixed, and the end line
     await until(() => s.rt.ends().length === 1)
     assert.deepEqual(s.rt.appends().map(([, t]) => t), [cyr('Run 2 tests now.)')])
     const line = s.f.logs.map(([, m]) => m).filter((l) => /translation #\d+ end/.test(l)).at(-1)
-    assert.match(line, /, 1 fixed \(1 left unfixed\)$/)
+    assert.match(line, /, 1 word map \(1 failed\)$/)
   } finally {
     s.done()
   }

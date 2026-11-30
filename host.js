@@ -740,7 +740,7 @@ function createSpeak(ctx, deps = {}) {
     // Counts and times only, never the text. first sentence: to the first text handed to the voice.
     const first = r.firstMs === null ? 'none' : `${r.firstMs} ms`
     const pieces = `${r.pieces} piece${r.pieces === 1 ? '' : 's'}`
-    const fixes = r.fixes ? `, ${r.fixes} fixed${r.unfixed ? ` (${r.unfixed} left unfixed)` : ''}` : ''
+    const fixes = r.fixes ? `, ${r.fixes} word map${r.fixes === 1 ? '' : 's'}${r.unfixed ? ` (${r.unfixed} failed)` : ''}` : ''
     log.info(`speak: translation #${n} end: ${r.ok ? 'ok' : cancelled ? 'cancelled' : 'failed'}, ${Date.now() - t0} ms, ${pieces}, first sentence ${first}${fixes}`)
     if (said) {
       runtime.end(id)

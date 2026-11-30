@@ -5,7 +5,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { splitReply, FIRST_MIN, FIRST_MAX, PIECE_MAX } = require('../lib/split')
+const { splitReply, SHORT_MAX, HEAD_MIN, HEAD_MAX, HEAD_CUT } = require('../lib/split')
 const { translateReply } = require('../lib/pieces')
 const { createTranslator } = require('../lib/translate')
 const { processes } = require('./helpers/processes')
@@ -38,7 +38,7 @@ function setup(env = {}, opts = {}) {
   const tr = createTranslator({ spawn, cwd: dir, bin: FAKE, ...opts })
   const run = (source, o = {}) => {
     const got = []
-    const job = translateReply(tr, source, { ...PICK, onText: (t) => got.push(t), ...o })
+    const job = translateReply(tr, source, { ...PICK, onText: (t) => got.push(t), split: byLine, ...o })
     return { got, job }
   }
   const runs = () => spawned.filter((s) => s.argv.includes('-p'))
@@ -53,45 +53,67 @@ function setup(env = {}, opts = {}) {
   }
   return { tr, run, runs, helps, alive, dir, done: () => (p.killAll(), fs.rmSync(dir, { recursive: true, force: true })) }
 }
+/** A cut of one piece per line: the order, retry and clock tests run many pieces (the real cut makes two at most). */
+const byLine = (src) => String(src).split('\n').filter((l) => l.trim())
 /** The paragraphs the handed-over text names, in the order the voice gets them. */
 const order = (got) => [...got.join(' ').matchAll(/Para (\d+) starts\./g)].map((m) => Number(m[1]))
 
 // ---- the split ----
 
-test('the split: the first paragraph alone, short ones joined up to 300, then groups of up to 500', () => {
+test('the split: under 600 characters one piece; else a head of the first paragraphs to 300 (never past 700) and the rest', () => {
   assert.deepEqual(splitReply(''), [])
-  assert.deepEqual(splitReply('One line.'), ['One line.'])
-  const long = para(0, 200)
-  assert.deepEqual(splitReply([long, para(1, 200), para(2, 200)].join('\n')), [long, para(1, 200) + '\n' + para(2, 200)])
-  // A first paragraph under 150: the next ones join it while it stays within 300.
-  const s = splitReply(['Hi.', 'Done.', para(1, 200), para(2, 200)].join('\n'))
-  assert.equal(s[0], 'Hi.\nDone.\n' + para(1, 200))
-  assert.ok(s[0].length <= FIRST_MAX)
-  assert.equal(s[1], para(2, 200))
-  // Later pieces stay within 500; a paragraph over it is cut at sentence ends; nothing is lost.
-  const big = para(9, 1400)
-  const p = splitReply([para(0, 200), big, para(1, 100)].join('\n'))
-  assert.ok(p.slice(1).every((x) => x.length <= PIECE_MAX), p.map((x) => x.length).join(','))
-  assert.ok(p.length >= 4)
-  assert.equal(p.join(' ').replace(/\s+/g, ' '), [para(0, 200), big, para(1, 100)].join(' '))
-  assert.ok(p.slice(1, -1).every((x) => /[.!?]$/.test(x)), 'cut at sentence ends')
-  assert.ok(FIRST_MIN < FIRST_MAX && FIRST_MAX < PIECE_MAX)
-  // A sentence longer than a piece is cut at a space, never mid-word.
-  const words = ('word '.repeat(150) + 'end.').trim()
-  const w = splitReply(para(0, 200) + '\n' + words)
-  assert.ok(w.slice(1).every((x) => x.length <= PIECE_MAX && x.split(/\s+/).every((y) => y === 'word' || y === 'end.')))
+  assert.deepEqual(splitReply('One line.\nTwo lines.'), ['One line.\nTwo lines.'])
+  const short = [para(0, 200), para(1, 200), para(2, 150)].join('\n')
+  assert.ok(short.length < SHORT_MAX)
+  assert.deepEqual(splitReply(short), [short])
+  // The head takes paragraphs until it reaches 300.
+  assert.deepEqual(splitReply([para(0, 200), para(1, 200), para(2, 300), para(3, 300)].join('\n')), [
+    para(0, 200) + '\n' + para(1, 200),
+    para(2, 300) + '\n' + para(3, 300),
+  ])
+  // ... never past 700 with a further paragraph.
+  assert.deepEqual(splitReply([para(0, 200), para(1, 600), para(2, 300)].join('\n')), [para(0, 200), para(1, 600) + '\n' + para(2, 300)])
+  // A first paragraph of 300 to 700 is the head alone; one paragraph only is one piece.
+  assert.deepEqual(splitReply([para(0, 650), para(1, 300)].join('\n')), [para(0, 650), para(1, 300)])
+  assert.deepEqual(splitReply(para(0, 680)), [para(0, 680)])
+  assert.ok(HEAD_MIN < HEAD_CUT && HEAD_CUT < HEAD_MAX && HEAD_MAX > SHORT_MAX)
+})
+
+test('the split: a first paragraph over 700 is cut at its last sentence end at or under 500; the rest opens piece two', () => {
+  const big = para(0, 1400)
+  const [head, rest] = splitReply(big + '\n' + para(1, 300))
+  assert.ok(head.length <= HEAD_CUT && head.length > HEAD_CUT - 40, String(head.length))
+  assert.ok(/\.$/.test(head))
+  assert.equal(head + ' ' + rest.split('\n')[0], big)
+  assert.ok(rest.endsWith('\n' + para(1, 300)))
+  // A first sentence longer than 500 is the head whole.
+  const long = 'word '.repeat(150).trim() + '. ' + para(1, 300)
+  assert.equal(splitReply(long)[0], 'word '.repeat(150).trim() + '.')
 })
 
 test('the split: a line starting with a lowercase letter goes with the line before it, never starts a piece', () => {
-  const lead = para(0, 200)
   const list = ['Three things changed:', 'the parser keeps its place;', 'the voice waits;', 'и ещё одно.']
-  const p = splitReply([lead, para(1, 380), ...list, para(2, 300)].join('\n'))
-  assert.equal(p[0], lead)
-  assert.ok(p.some((x) => x.includes(list.join('\n'))), p.join(' | '))
-  assert.ok(p.every((x) => !/^\p{Ll}/u.test(x)))
-  // A long lead-in with its items is not cut at its sentences.
-  const long = para(5, 450) + '\n' + 'then more words follow here. '.repeat(4).trim()
-  assert.ok(splitReply(lead + '\n' + long).includes(long))
+  const p = splitReply([para(0, 200), ...list, para(2, 600)].join('\n'))
+  assert.deepEqual(p, [para(0, 200) + '\n' + list.join('\n'), para(2, 600)])
+  // The head may not stop inside a list: its items go with their lead-in.
+  const q = splitReply([para(0, 320), 'and one more line;', 'then the last.', para(2, 400)].join('\n'))
+  assert.deepEqual(q, [para(0, 320) + '\nand one more line;\nthen the last.', para(2, 400)])
+  assert.ok([...p, ...q].every((x) => !/^\p{Ll}/u.test(x)))
+})
+
+test('the real cut runs as two pieces: the head streams first, the rest after it, one --help check', T, async () => {
+  const s = setup({ FAKE_CLAUDE_SLOW_ON: 'Para 0 starts', FAKE_CLAUDE_SLOW_MS: '400' })
+  try {
+    const { got, job } = s.run(reply(5), { split: splitReply })
+    assert.equal(job.pieces, 2)
+    const r = await job.done
+    assert.equal(r.ok, true, r.reason)
+    assert.deepEqual(order(got), [0, 1, 2, 3, 4])
+    assert.equal(s.helps().length, 1)
+    assert.equal(s.runs().length, 2)
+  } finally {
+    s.done()
+  }
 })
 
 // ---- the order, the slots, one help check ----
@@ -339,7 +361,7 @@ test('Russian with a fix step: a digit is kept back too; only the piece with one
   try {
     const src = [para(0, 200).replace(/[0-9]/g, ''), 'Para one starts. Run 2 tests now.', 'Para three starts.'].join('\n')
     const { got, job } = s.run(src, { ...RU, fix: f.fix })
-    assert.equal(job.pieces, 2)
+    assert.equal(job.pieces, 3)
     const r = await job.done
     assert.equal(r.ok, true, r.reason)
     assert.equal(f.calls.length, 1)
