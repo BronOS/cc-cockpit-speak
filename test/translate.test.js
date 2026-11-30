@@ -634,6 +634,23 @@ test('an abort that lands after the gate said yes and before the caller resumes 
   }
 })
 
+test('a gate slower than the first-sentence or the map bound: the run never starts, and fails by that bound', T, async () => {
+  const spawned = []
+  const spawn = (argv) => {
+    const c = { argv, exit: null, onData() {}, onStderr() {}, onExit(f) { c.exit = f }, write() {}, end() {}, kill() { setImmediate(() => c.exit && c.exit({ code: null, signal: 'SIGTERM' })) } }
+    spawned.push(c)
+    return c
+  }
+  const tr = createTranslator({ spawn, cwd: os.tmpdir(), bin: FAKE, mapMs: 200 })
+  const slow = () => new Promise((r) => setTimeout(() => r(true), 400))
+  const s = await tr.translateStream('One.', { ...PICK, checked: true, firstSentenceMs: 200, gate: slow })
+  assert.deepEqual([s.ok, s.reason], [false, 'no translated sentence within 0.2 s'])
+  const m = await tr.fixWords('Это Mac.', { to: 'ru', model: 'haiku', effort: 'default', gate: slow })
+  assert.deepEqual([m.ok, m.reason], [false, 'the word map took over 0.2 s'])
+  assert.equal(spawned.length, 0)
+  assert.deepEqual(tr.slots(), { live: 0, queued: 0 })
+})
+
 test('the first-sentence bound and the word map\'s bound count the wait for a slot', T, async () => {
   const spawned = []
   const spawn = (argv) => {
