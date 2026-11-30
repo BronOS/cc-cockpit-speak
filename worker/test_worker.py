@@ -541,6 +541,37 @@ class Languages(unittest.TestCase):
         self.assertEqual(rec.full[0]["lang"], "es")
 
 
+class StopAtAPieceEnd(unittest.TestCase):
+    def test_a_stop_as_a_piece_ends_starts_no_further_piece(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        rec = Recorder()
+        made = []
+
+        class CountingVoice(w.FakeVoice):
+            def synth(self, text, lang, voice, speed):
+                made.append(text)
+                return super().synth(text, lang, voice, speed)
+
+        holder = {}
+
+        class StopAtEnd(w.Player):
+            def play(self, path, cancelled, item):
+                time.sleep(0.15)  # the next piece is made meanwhile
+                holder["q"].stop(id=item.id)  # the stop lands right as this piece ends
+                return None
+
+        q = w.Queue(CountingVoice(0.001, tmp.name), StopAtEnd([]), rec.send, rec.broadcast, fake_log=rec.log)
+        holder["q"] = q
+        t = threading.Thread(target=q.run, daemon=True)
+        t.start()
+        self.addCleanup(lambda: (q.close(), t.join(2)))
+        q.say(say("a", "One. " + " ".join(f"Sentence {i} is here and goes on a little." for i in range(40))), None)
+        self.assertEqual(rec.result("a"), "stopped")
+        time.sleep(0.2)
+        self.assertEqual(len(made), 2, "the first piece and the one made while it played: none after the stop")
+
+
 class Bounds(unittest.TestCase):
     def test_a_sentence_with_no_full_stop_never_becomes_one_huge_piece(self):
         words = " ".join(f"word{i}" for i in range(5000))

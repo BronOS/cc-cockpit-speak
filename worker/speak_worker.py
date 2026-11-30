@@ -614,10 +614,13 @@ class Queue:
                 # A hung voice: this item fails and the queue goes on (the stuck thread is a daemon; its file, if it
                 # ever comes, lands in run/tmp, swept at the next start).
                 return "failed", "the voice took too long"
-            next_file = self._synth_async(parts[i + 1], item) if i + 1 < len(parts) else None
             if cancelled():
+                # Before the next piece is started: a stopped item makes nothing more (the voice's time goes to the
+                # next item's first sentence).
                 remove(path)
+                next_file = None
                 break
+            next_file = self._synth_async(parts[i + 1], item) if i + 1 < len(parts) else None
             if path is None:
                 failed += 1
             else:
