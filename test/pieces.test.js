@@ -384,6 +384,7 @@ function fixer(how = 'ok') {
     if (how === 'throw') throw new Error('broke')
     if (how === 'fail') return { ok: false, reason: 'no' }
     if (how === 'empty') return { ok: true, text: ' ' }
+    if (how === 'grow') return { ok: true, text: cyr(text.replace(/\{|\}/g, '')) + ' Слово.'.repeat(400) }
     if (how === 'hang') return new Promise((r) => o.signal.addEventListener('abort', () => r({ ok: false, reason: 'cancelled' })))
     await sleep(50)
     return { ok: true, text: cyr(text.replace(/\{|\}/g, '')).replace(/[0-9]/g, 'цифра'), usage: { input: 1, output: 1, cacheRead: 1, cacheWrite: 0 } }
@@ -455,6 +456,23 @@ for (const how of ['fail', 'throw', 'empty']) {
     }
   })
 }
+
+test('a fix step\'s text is held to the piece\'s cap too: past it, cut at a sentence, ending with the rest-on-screen one', T, async () => {
+  const { REST } = require('../lib/translate')
+  const s = setup()
+  const f = fixer('grow')
+  try {
+    const { got, job } = s.run('Alpha one. Beta {Mac} two.', { ...RU, fix: f.fix })
+    const r = await job.done
+    assert.deepEqual([r.ok, r.capped], [true, true], r.reason)
+    const all = got.join(' ')
+    assert.ok(all.length <= 3 * 300, String(all.length))
+    assert.ok(all.endsWith(REST.ru), all.slice(-80))
+    assert.ok(all.includes('Бета Мац тво.'))
+  } finally {
+    s.done()
+  }
+})
 
 test('a Latin-script target never runs the fix step', T, async () => {
   const s = setup()
