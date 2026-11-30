@@ -99,8 +99,9 @@ speak-team"), and an Inbox item or a meeting by its sentence.
 - **A click on a row** opens the full text.
 - **Pause all** is the button in the panel's title bar, and the gear beside it opens Speak's settings.
 
-The list lives only in the memory of Speak's voice process: never on disk, in a log or in the plugin's storage. It is
-gone when that process stops, for example when the window that started it closes. Repeat plays that copy again on
+The list lives only in memory, in Speak's voice process and in each open window: never on disk, in a log or in the
+plugin's storage. It outlives a restart of the voice process (the window that started it closing, the Russian voices
+being installed, a crash) and is gone when the app quits or the voices are removed. Repeat plays that copy again on
 this computer's speakers; a translated reply replays the translation without a new one.
 
 ## Translation
