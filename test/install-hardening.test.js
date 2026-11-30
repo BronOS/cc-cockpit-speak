@@ -31,26 +31,30 @@ function dataDirWithSocketOf(n) {
   return dir
 }
 
-test('a socket path with no room for the worker\'s temporary bind name moves out of the data folder', { skip }, () => {
-  // 101 bytes: this Mac's real data folder. s.sock fits 103, "<s.sock>.<pid>" does not.
-  const L = inst.layout(dataDirWithSocketOf(101), KEY, { env: {} })
+test('the socket stays in the data folder up to 103 bytes (this Mac\'s real one is 101), moves past it', { skip }, () => {
+  for (const n of [101, 103]) {
+    const L = inst.layout(dataDirWithSocketOf(n), KEY, { env: {} })
+    assert.equal(L.socketDir, null, `${n} bytes stays`)
+    assert.equal(L.socket, path.join(L.run, 's.sock'))
+  }
+  const L = inst.layout(dataDirWithSocketOf(104), KEY, { env: {}, tmpdir: tmp() })
   assert.ok(L.socketDir, 'moved to a short private folder')
-  assert.ok(Buffer.byteLength(L.socket) + inst.SOCKET_BIND_SUFFIX <= inst.SOCKET_MAX)
-  const short = inst.layout(dataDirWithSocketOf(90), KEY, { env: {} })
-  assert.equal(short.socketDir, null)
-  assert.equal(short.socket, path.join(short.run, 's.sock'))
+  assert.ok(Buffer.byteLength(L.socket) <= inst.SOCKET_MAX)
 })
 
 test('the moved socket folder prefers XDG_RUNTIME_DIR', { skip }, () => {
   const xdg = tmp()
-  const L = inst.layout(dataDirWithSocketOf(101), KEY, { env: { XDG_RUNTIME_DIR: xdg } })
+  const L = inst.layout(dataDirWithSocketOf(110), KEY, { env: { XDG_RUNTIME_DIR: xdg } })
   assert.equal(path.dirname(L.socketDir), xdg)
-  const rel = inst.layout(dataDirWithSocketOf(101), KEY, { env: { XDG_RUNTIME_DIR: 'relative/dir' } })
-  assert.notEqual(path.dirname(rel.socketDir), 'relative/dir')
+  const t = tmp()
+  const rel = inst.layout(dataDirWithSocketOf(110), KEY, { env: { XDG_RUNTIME_DIR: 'relative/dir' }, tmpdir: t })
+  assert.equal(path.dirname(rel.socketDir), t)
+  const gone = inst.layout(dataDirWithSocketOf(110), KEY, { env: { XDG_RUNTIME_DIR: path.join(xdg, 'missing') }, tmpdir: t })
+  assert.equal(path.dirname(gone.socketDir), t, 'set but missing: not used')
 })
 
 test('the socket folder is checked before use: a link or an open folder of ours', { skip }, () => {
-  const L = inst.layout(dataDirWithSocketOf(101), KEY, { env: {}, tmpdir: tmp() })
+  const L = inst.layout(dataDirWithSocketOf(110), KEY, { env: {}, tmpdir: tmp() })
   assert.equal(inst.socketDirProblem(L), null, 'not made yet: fine, the start makes it')
   const elsewhere = tmp()
   fs.symlinkSync(elsewhere, L.socketDir)

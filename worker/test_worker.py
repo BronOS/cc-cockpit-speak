@@ -424,6 +424,35 @@ class Deadlines(unittest.TestCase):
         self.assertEqual(rec.done["a"]["reason"], "the voice took too long")
         self.assertEqual(rec.result("b"), "played")
 
+    def test_a_stop_while_the_next_piece_hangs_never_waits_for_it(self):
+        q, rec = self.run_queue(w.Player([]))  # the app's 60 s per piece
+        q.say(say("a", "First sentence of the reply is here and long enough to play a while. Then it HANGS."), None)
+        until(lambda: rec.played, "the first piece playing")
+        q.stop(id="a")
+        self.assertEqual(rec.result("a"), "stopped")
+        t0 = time.monotonic()
+        q.say(say("b", "Next.", tab="t2"), None)
+        self.assertEqual(rec.result("b"), "played")
+        self.assertLess(time.monotonic() - t0, 1.5)
+
+    def test_a_voice_load_that_timed_out_fails_later_items_at_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "kokoro-v1.0.onnx").write_bytes(b"")
+            v = w.Voices(d, False, d)  # never preloaded: the load never ends
+            old = w.LOAD_TIMEOUT
+            w.LOAD_TIMEOUT = 0.3
+            try:
+                t0 = time.monotonic()
+                self.assertIn("did not load", v.unavailable("en"))
+                self.assertGreaterEqual(time.monotonic() - t0, 0.3)
+                t1 = time.monotonic()
+                self.assertIn("did not load", v.unavailable("en"))
+                self.assertLess(time.monotonic() - t1, 0.05)
+                v.loaded["en"].set()  # it loaded after all: the voice works again
+                self.assertIsNone(v.unavailable("en"))
+            finally:
+                w.LOAD_TIMEOUT = old
+
     def test_a_player_that_never_ends_is_killed_after_the_length_and_a_grace(self):
         hung = [sys.executable, "-c", "import time; time.sleep(60)", "{file}"]
         q, rec = self.run_queue(w.Player(hung, grace=0.3))
@@ -469,7 +498,7 @@ class CheckSocket(unittest.TestCase):
         from contextlib import redirect_stderr
         with tempfile.TemporaryDirectory(dir="/tmp") as d:
             run = os.path.join(d, "run")
-            long_sock = os.path.join(d, "s" * (104 - len(d) - 1))  # fits 103 bytes, its bind name does not
+            long_sock = os.path.join(d, "s" * (105 - len(d) - 1))  # 104 bytes: past the limit
             err = io.StringIO()
             with redirect_stderr(err):
                 code = w.main(["--check", "--run", run, "--models", d, "--lang", "en", "--socket", long_sock])

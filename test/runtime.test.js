@@ -627,7 +627,9 @@ function dataDirWithSocketOf(n) {
 }
 
 test('a data folder whose socket path is 101 bytes (this Mac\'s real one): the worker starts and speaks', { skip, timeout: 20000 }, async () => {
-  const { rt } = oneWindow(dataDirWithSocketOf(101))
+  const appDataDir = dataDirWithSocketOf(101)
+  assert.equal(inst.layout(appDataDir, KEY, { env: {} }).socketDir, null, 'in place: nothing in the temp dir')
+  const { rt } = oneWindow(appDataDir, { env: {} })
   try {
     await until(() => rt.state().worker === 'up', 'up')
     assert.equal((await rt.say(reply('a', 'Hello.'))).result, 'played')
@@ -637,11 +639,11 @@ test('a data folder whose socket path is 101 bytes (this Mac\'s real one): the w
 })
 
 test('a socket folder that is not ours is never connected to and nothing starts', { skip, timeout: 20000 }, async () => {
-  const appDataDir = dataDirWithSocketOf(101)
+  const appDataDir = dataDirWithSocketOf(110) // too long: the socket moves to a folder of its own
   const tmpdir = tmp()
   const L = inst.layout(appDataDir, KEY, { tmpdir, env: {} })
   fs.symlinkSync(tmp(), L.socketDir) // someone's folder in its place
-  const { rt, ctx } = oneWindow(appDataDir, { tmpdir })
+  const { rt, ctx } = oneWindow(appDataDir, { tmpdir, env: {} })
   try {
     await until(() => rt.state().phase === 'error', 'refused')
     assert.match(rt.state().error, /not this user's own/)
@@ -727,4 +729,20 @@ test('an install starts by removing part files a killed install left', { skip },
   await assert.rejects(inst.install('ru', { L, key: KEY, processes: makeCtx({ appDataDir: tmp(), store: sharedStore() }).processes }), /English voice first/)
   assert.deepEqual(fs.readdirSync(L.models), ['kept.bin'])
   assert.ok(!fs.existsSync(L.dl) || fs.readdirSync(L.dl).length === 0)
+})
+
+test('a data folder too long for its socket: the worker speaks from a moved private folder, and Remove deletes it', { skip, timeout: 20000 }, async () => {
+  const appDataDir = dataDirWithSocketOf(110)
+  const tmpdir = tmp()
+  const L = inst.layout(appDataDir, KEY, { tmpdir, env: {} })
+  const { rt } = oneWindow(appDataDir, { tmpdir, env: {} })
+  try {
+    await until(() => rt.state().worker === 'up', 'up')
+    assert.equal(fs.statSync(L.socketDir).mode & 0o777, 0o700)
+    assert.equal((await rt.say(reply('a', 'Hello.'))).result, 'played')
+    assert.deepEqual(await rt.remove(), { ok: true })
+    assert.ok(!fs.existsSync(L.socketDir))
+  } finally {
+    rt.close()
+  }
 })
