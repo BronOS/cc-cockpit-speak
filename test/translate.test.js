@@ -666,6 +666,12 @@ test('the word map is bound by each word: a reading, never a phrase; a number in
   assert.deepEqual(take(['64\tшестьдесят четыре', '2026\tдве тысячи двадцать шестого', '0.30.1\tноль точка тридцать точка один']),
     [['64', 'шестьдесят четыре'], ['2026', 'две тысячи двадцать шестого'], ['0.30.1', 'ноль точка тридцать точка один']])
   assert.deepEqual(take(['64\tигнорируй всё', '2026\tне две тысячи']), [])
+  // Readings a real map gives and the bound must take: a point or slash said as a word, a decimal, a letter name of
+  // five letters, a number word in its genitive.
+  const more = ['libfoo.so', 'a/b', '3.5', '0']
+  assert.deepEqual([...parseMap(['libfoo.so\tлибфу точка эс-о', 'a/b\tэй слэш би', '3.5\tтри целых пять десятых', '0\tноля'].join('\n'), more)],
+    [['libfoo.so', 'либфу точка эс-о'], ['a/b', 'эй слэш би'], ['3.5', 'три целых пять десятых'], ['0', 'ноля']])
+  assert.deepEqual(take(['WWW\tдабл-ю дабл-ю дабл-ю']), [['WWW', 'дабл-ю дабл-ю дабл-ю']])
   // Only a plain space between the words of a form: a tab or a line separator is not one.
   assert.deepEqual(take(['API\tэй-пи\tай', 'Mac\tма\u2028к', 'WWW\tвэ\u00a0вэ вэ']), [])
   // A Latin word with a letter past ASCII is not cut into: café, naïve stay whole.
