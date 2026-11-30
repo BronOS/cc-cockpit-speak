@@ -592,6 +592,48 @@ test('an abort that lands between a slot being freed and the waiting run resumin
   await first
 })
 
+test('an abort that lands after the gate said yes and before the caller resumes spawns nothing', T, async () => {
+  // A signal that aborts itself the moment the gate's check has read it: the abort lands right after that read, in
+  // the ticks before the run resumes to spawn.
+  class LateSignal extends EventTarget {
+    constructor() {
+      super()
+      this.flag = false
+      this.armed = false
+    }
+    get aborted() {
+      const was = this.flag
+      if (this.armed) {
+        this.armed = false
+        this.flag = true
+        this.dispatchEvent(new Event('abort'))
+      }
+      return was
+    }
+  }
+  const spawned = []
+  const spawn = (argv) => {
+    const c = { argv, exit: null, onData() {}, onStderr() {}, onExit(f) { c.exit = f }, write() {}, end() {}, kill() { setImmediate(() => c.exit && c.exit({ code: null, signal: 'SIGTERM' })) } }
+    spawned.push(c)
+    return c
+  }
+  const tr = createTranslator({ spawn, cwd: os.tmpdir(), bin: FAKE })
+  for (const start of [
+    (signal, gate) => tr.translateStream('One.', { ...PICK, checked: true, firstSentenceMs: 0, signal, gate }),
+    (signal, gate) => tr.fixWords('Это Mac.', { to: 'ru', model: 'haiku', effort: 'default', signal, gate }),
+  ]) {
+    const signal = new LateSignal()
+    const gate = async () => {
+      signal.armed = true
+      return true
+    }
+    const r = await start(signal, gate)
+    assert.deepEqual([r.ok, r.reason], [false, 'cancelled'])
+    assert.equal(spawned.length, 0, 'nothing spawned')
+    assert.deepEqual(tr.slots(), { live: 0, queued: 0 })
+  }
+})
+
 test('the first-sentence bound and the word map\'s bound count the wait for a slot', T, async () => {
   const spawned = []
   const spawn = (argv) => {
