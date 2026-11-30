@@ -509,6 +509,12 @@ function createSpeak(ctx, deps = {}) {
     fail(NO_RUNTIME)
   }
   updateUnavailable(state())
+  {
+    // A window opened mid-item: the runtime's state names what is playing, so the card shows it before the next event.
+    const st = state()
+    const p = st && st.playing ? REC.playing({ ...st.playing, playing: true }) : null
+    if (p && !nowPlaying) nowPlaying = p
+  }
   if (runtime && typeof runtime.recent === 'function') {
     // The list as it is now (another window may have said things already); a newer onRecent wins.
     Promise.resolve()

@@ -164,6 +164,20 @@ test("Stop on the card stops that item only, even when it plays from another win
   }
 })
 
+test('a window opened mid-item shows what is playing from the runtime state', T, async () => {
+  const rt = stubRuntime({ playing: { id: 'p9', tabId: 'x', piece: 2, pieces: 4, leftMs: 8000 } })
+  rt.emitRecent([{ id: 'p9', kind: 'calendar', label: 'Standup in 2 minutes.', text: 'Standup in 2 minutes.', lang: 'en', at: 1 }])
+  const w = windowOf(rt)
+  try {
+    w.f.panel({ type: 'ready' })
+    await until(() => w.f.panelPosts.some((p) => p.view === 'desktop'))
+    const now = w.f.panelPosts.find((p) => p.view === 'desktop').m.now
+    assert.deepEqual([now.id, now.piece, now.pieces, now.label], ['p9', 2, 4, 'Standup in 2 minutes.'])
+  } finally {
+    w.speak.dispose()
+  }
+})
+
 test('the card goes when the worker or the voices go, with no playing: false', T, async () => {
   const rt = stubRuntime()
   const w = windowOf(rt)
