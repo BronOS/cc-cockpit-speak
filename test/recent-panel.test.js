@@ -405,3 +405,90 @@ test('each translation logs a start and an end line with the result and ms, neve
     }
   }
 })
+
+test("Go to tab focuses the reply's own tab, from the runtime's record, and the reading goes on", T, async () => {
+  const rt = stubRuntime({}, { keepRecent: true })
+  const w = windowOf(rt)
+  try {
+    await settle()
+    w.f.reply(reply('a', 'Hello.'))
+    await until(() => rt.says().length === 1)
+    const item = w.f.panelState().recent[0]
+    assert.equal(item.tab, 'open')
+    w.f.panel({ type: 'goto', id: item.id })
+    await until(() => w.f.focusCalls.length === 1)
+    assert.deepEqual(w.f.focusCalls, ['a'])
+    await settle()
+    assert.deepEqual(rt.stops(), [], 'going to the tab does not stop the reading')
+    assert.equal(w.f.panelPosts.filter((p) => p.m.type === 'refused').length, 0)
+    // the card's item too, playing from a tab of another window
+    w.f.allSessions([{ tabId: 'a', own: true, project: { name: 'cc-cockpit' }, status: 'waiting' }, { tabId: 'far', own: false, project: { name: 'clarip' }, status: 'waiting' }])
+    rt.playing({ id: 'p1', tabId: 'far', playing: true })
+    assert.equal(w.f.panelNow().tab, 'open')
+    w.f.panel({ type: 'goto', id: 'p1' })
+    await until(() => w.f.focusCalls.length === 2)
+    assert.equal(w.f.focusCalls[1], 'far')
+  } finally {
+    w.speak.dispose()
+  }
+})
+
+test('Go to tab takes only an id the runtime listed, never a tab from the page; announcements have none', T, async () => {
+  const rt = stubRuntime({}, { keepRecent: true })
+  const w = windowOf(rt)
+  try {
+    await settle()
+    w.speak.sayAnnouncement({ key: 'cal:1', kind: 'calendar', text: 'Standup in 2 minutes.' })
+    await until(() => rt.says().length === 1)
+    const ann = w.f.panelState().recent[0]
+    assert.equal(ann.tab, null, 'no button on an announcement')
+    for (const m of [{ type: 'goto', tabId: 'a' }, { type: 'goto', id: 'nope', tabId: 'a' }, { type: 'goto', id: ann.id }, { type: 'goto', id: 5 }]) w.f.panel(m)
+    w.f.panelFrom({ type: 'goto', id: ann.id }, { view: 'web:2', access: 'write' })
+    await settle(20)
+    assert.deepEqual(w.f.focusCalls, [])
+    assert.equal(w.f.panelPosts.filter((p) => p.m.type === 'refused').length, 4)
+  } finally {
+    w.speak.dispose()
+  }
+})
+
+test('a reply whose tab is gone shows Go to tab disabled: closed in any window, or found gone by a focus', T, async () => {
+  const rt = stubRuntime({}, { keepRecent: true })
+  const w = windowOf(rt, { ctx: { sessions: [tab('a'), tab('b')] } })
+  try {
+    await settle()
+    w.f.reply(reply('a', 'One.'))
+    await until(() => rt.says().length === 1)
+    w.f.reply(reply('b', 'Two.'))
+    await until(() => rt.says().length === 2)
+    const tabOf = (tabId) => w.f.panelState().recent.find((x) => x.tabId === tabId).tab
+    assert.equal(tabOf('a'), 'open')
+    w.f.allSessions([{ tabId: 'b', own: true, project: { name: 'cc-cockpit' }, status: 'waiting' }])
+    assert.equal(tabOf('a'), 'closed', 'tab a closed: the list of every window no longer has it')
+    assert.equal(tabOf('b'), 'open')
+    // gone between two list events: the focus answers false
+    w.f.setAllQuietly([])
+    w.f.panel({ type: 'goto', id: w.f.panelState().recent.find((x) => x.tabId === 'b').id })
+    await until(() => w.f.panelPosts.some((p) => p.m.type === 'refused'))
+    assert.match(w.f.panelPosts.find((p) => p.m.type === 'refused').m.reason, /This tab is closed/)
+    assert.equal(tabOf('b'), 'closed')
+  } finally {
+    w.speak.dispose()
+  }
+})
+
+test('an app without sessions.focus shows no Go to tab and refuses one', T, async () => {
+  const rt = stubRuntime({}, { keepRecent: true })
+  const w = windowOf(rt, { ctx: { noFocus: true } })
+  try {
+    await settle()
+    w.f.reply(reply('a', 'Hello.'))
+    await until(() => rt.says().length === 1)
+    const item = w.f.panelState().recent[0]
+    assert.equal(item.tab, null)
+    w.f.panel({ type: 'goto', id: item.id })
+    await until(() => w.f.panelPosts.some((p) => p.m.type === 'refused'))
+  } finally {
+    w.speak.dispose()
+  }
+})

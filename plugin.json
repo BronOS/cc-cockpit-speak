@@ -4,6 +4,9 @@
   "version": "0.1.0",
   "api": 1,
   "main": "host.js",
+  "access": {
+    "sessions": "all-windows"
+  },
   "description": "Reads Claude's replies aloud in the tabs where you switch it on (right-click a Claude tab › Read replies aloud), and announces new Inbox items and upcoming meetings, with free voices that run on this computer: Kokoro for English (Apache 2.0) and Silero for Russian (personal, non-commercial use). Optionally translated into Russian by Claude first. Installs its own private Python and models from its settings page; nothing goes into your system. macOS (Apple silicon) and Linux (x64) desktops.",
   "author": "Oleg Bronzov",
   "license": "MIT",

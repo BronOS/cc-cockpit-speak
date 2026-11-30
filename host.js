@@ -75,6 +75,11 @@ function createSpeak(ctx, deps = {}) {
   let nowPlaying = null
   let headerPaused = null
   let lastPanelKey = null
+  // Go to tab: the Claude tabs of every window (null while unknown: then no tab is shown as closed), and tabs a
+  // focus found gone.
+  const hasFocus = !!ctx.sessions && typeof ctx.sessions.focus === 'function'
+  let openTabs = null
+  const closedTabs = new Set()
   const tabNames = new Map()
   const project = REC.projectName(ctx.projectDir)
   const hasPanels = !!ctx.panels && typeof ctx.panels.post === 'function' && typeof ctx.panels.onMessage === 'function'
@@ -307,9 +312,16 @@ function createSpeak(ctx, deps = {}) {
     return JSON.stringify([ready(), unavailableReason(st), i ? [i.lang, i.step, pct] : null, !!runtime && typeof runtime.repeat === 'function'])
   }
 
+  /** 'open' or 'closed' for a reply's tab when this app can go to it; null for an announcement or an older app. */
+  function tabStateOf(tabId) {
+    if (!hasFocus || serverMode || typeof tabId !== 'string') return null
+    return closedTabs.has(tabId) || (openTabs && !openTabs.has(tabId)) ? 'closed' : 'open'
+  }
+  const withTab = (x) => (x ? { ...x, tab: tabStateOf(x.tabId) } : x)
+
   function panelMessage() {
     const st = serverMode ? null : state()
-    const now = nowView()
+    const now = withTab(nowView())
     lastPanelKey = panelStatusKey()
     return {
       type: 'state',
@@ -321,7 +333,7 @@ function createSpeak(ctx, deps = {}) {
       paused: cached.paused === true,
       repeat: !!runtime && typeof runtime.repeat === 'function',
       now,
-      recent: recentList,
+      recent: recentList.map(withTab),
       lastError: last.error,
     }
   }
@@ -330,7 +342,7 @@ function createSpeak(ctx, deps = {}) {
   function pushNow() {
     if (!hasPanels) return
     try {
-      ctx.panels.post(PANEL, { type: 'now', now: nowView() })
+      ctx.panels.post(PANEL, { type: 'now', now: withTab(nowView()) })
     } catch (e) {
       log.warn('speak: panel: ' + why(e))
     }
@@ -412,6 +424,28 @@ function createSpeak(ctx, deps = {}) {
       const res = await Promise.resolve(runtime.repeat(id))
       noteResult('repeat', res)
       return answer({ type: 'repeated', id, result: res && typeof res.result === 'string' ? res.result : 'played' })
+    }
+    if (m.type === 'goto') {
+      // The tab is the one the runtime recorded for that item, never a tab id from the page. Going there does not
+      // stop the reading: the person's next prompt in that tab does.
+      if (!hasFocus) return refuse('This app cannot go to a tab; update cc-cockpit.')
+      const id = REC.knownId(m, recentList, nowPlaying)
+      if (!id) return refuse('That item is no longer in the list.')
+      const it = recentList.find((x) => x.id === id)
+      const tabId = (it && it.tabId) || (nowPlaying && nowPlaying.id === id ? nowPlaying.tabId : undefined)
+      if (typeof tabId !== 'string') return refuse('That item has no tab.')
+      let ok = false
+      try {
+        ok = (await ctx.sessions.focus(tabId)) === true
+      } catch (e) {
+        return refuse('Go to tab: ' + why(e))
+      }
+      if (!ok) {
+        closedTabs.add(tabId)
+        pushPanel()
+        return refuse('This tab is closed.')
+      }
+      return undefined
     }
     if (m.type === 'stop') {
       const id = REC.knownId(m, recentList, nowPlaying)
@@ -692,6 +726,28 @@ function createSpeak(ctx, deps = {}) {
     log.warn('speak: this app has no ctx.sessions.onReply: replies are not read (update cc-cockpit)')
   }
   if (ctx.sessions && typeof ctx.sessions.onChange === 'function') keep(ctx.sessions.onChange(onSessions))
+
+  /** Every window's Claude tabs (summaries): the panel greys out Go to tab for a reply whose tab is gone. */
+  function onAllSessions(list) {
+    if (!Array.isArray(list)) return
+    const next = new Set(list.filter((s) => s && typeof s.tabId === 'string').map((s) => s.tabId))
+    const changed = !openTabs || next.size !== openTabs.size || [...next].some((t) => !openTabs.has(t))
+    openTabs = next
+    if (changed) pushPanel()
+  }
+  // An app with focus() also answers the all-windows scope (an older one ignored the option); the manifest
+  // declares that access.
+  if (hasFocus && typeof ctx.sessions.onChange === 'function' && typeof ctx.sessions.list === 'function') {
+    try {
+      keep(ctx.sessions.onChange(onAllSessions, { scope: 'all' }))
+    } catch (e) {
+      log.warn("speak: every window's tabs: " + why(e))
+    }
+    Promise.resolve()
+      .then(() => ctx.sessions.list({ scope: 'all' }))
+      .then(onAllSessions)
+      .catch((e) => log.warn("speak: every window's tabs: " + why(e)))
+  }
   if (ctx.sessions && typeof ctx.sessions.list === 'function') {
     Promise.resolve()
       .then(() => ctx.sessions.list())

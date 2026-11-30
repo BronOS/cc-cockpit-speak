@@ -29,6 +29,10 @@ test('the settings page is app-wide and exists; ccc speak is declared; inbox and
   assert.deepEqual(m.services, { uses: { inbox: 1, calendar: 1 } })
 })
 
+test("every window's Claude tabs are declared (Go to tab greys out a closed one)", T, () => {
+  assert.deepEqual(m.access, { sessions: 'all-windows' })
+})
+
 test('the Speak panel: its page, icon and header icons exist, and its pages load the SDK by a relative URL', T, () => {
   const p = m.contributes.panels
   assert.equal(p.length, 1)
