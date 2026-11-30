@@ -1,0 +1,760 @@
+"""speak_worker: the one voice process of the Speak plugin, shared by every cockpit window.
+
+Started by a plugin host through ctx.processes (lib/runtime.js) as
+    python -I -B speak_worker.py --run <dir> --socket <path> --models <dir> --player <json argv> [--ru]
+and reached over a local socket (a Unix socket on macOS and Linux, a named pipe on Windows) with one JSON object per line.
+
+- One worker for the app: it holds an OS lock on <run>/worker.lock for its life. A second one started meanwhile (two
+  windows at once) cannot take it and exits with EXIT_LOCKED at once; its host connects to the first one instead. The
+  socket file left by a killed worker is removed only by the next lock holder, so a live worker's socket is never taken.
+- It dies with the window whose host started it (ctx.processes kills the whole process group, the player included);
+  the other hosts reconnect or start a new one. Nothing is kept across that: queued items are gone, and hosts re-send
+  announcements (the key makes that safe) but never replies.
+- The queue is the app's, so windows never talk over each other:
+    a reply replaces that tab's playing or queued reply; a reply older (stamp) than the tab's newest is dropped;
+    an announcement (inbox, calendar) cuts in after the reply's current piece, then the reply goes on;
+    a reply arriving during an announcement waits for it; an announcement queued over --max-age seconds is dropped;
+    a key is said once for the worker's life; a sample (the Play button) replaces whatever plays, with no resume.
+- Text arrives cleaned by the host; it is split here with chunks() (the first sentence alone, so speech starts within
+  about a second). A piece the voice cannot say is skipped, never the rest.
+- Text is never written to stderr or a log: the host shows the last stderr line of an early death as the reason.
+
+Only the standard library is imported until a voice is loaded, so the tests run on any Python 3.10+ with --fake-voice.
+"""
+import argparse
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import wave
+
+# onnxruntime 1.32 carries Microsoft's OneDS telemetry: without this it writes a device id and an event store under
+# ~/Library/Application Support/Microsoft/DeveloperTools (seen on macOS, 2026-11-29), outside the plugin's folder. Set
+# before any voice is imported (the native library reads it at load), here at import so --check gets it too.
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+
+PROTOCOL = 1
+EXIT_LOCKED = 75  # another worker holds the lock: not a failure, the host connects to that one
+MAX_LINE = 1024 * 1024  # bytes per message; the host sends at most 64 KiB of text
+MAX_TEXT = 256 * 1024  # characters
+KINDS = ("reply", "inbox", "calendar")
+SAMPLE_TEXT = {
+    "en": "Hello. This is how I sound when I read Claude's replies to you.",
+    "ru": "Привет. Так звучит мой голос, когда я читаю ответы Клода.",
+}
+# Silero's SSML takes a rate, but only in these steps ("80%" sounds like "slow", "120%" like "fast": measured on
+# v5_ru), so the person's speed is mapped to the nearest one.
+RU_RATES = ((0.85, "x-slow"), (0.95, "slow"), (1.1, "medium"), (1.3, "fast"))
+
+
+# ---------- text into pieces (the prototype's rule; tests in test_worker.py) ----------
+
+def chunks(paragraphs, size=320):
+    """Pieces for the voice: the first sentence alone so speech starts within about a second, then up to size chars."""
+    sentences = [x for p in paragraphs for x in re.split(r"(?<=[.!?])\s+", p) if x.strip()]
+    if not sentences:
+        return []
+    out, cur = [sentences[0]], ""
+    for s in sentences[1:]:
+        if cur and len(cur) + 1 + len(s) > size:
+            out.append(cur)
+            cur = s
+        else:
+            cur = f"{cur} {s}".strip()
+    if cur:
+        out.append(cur)
+    return out
+
+
+def pieces(text):
+    return chunks([p.strip() for p in text.split("\n") if p.strip()])
+
+
+def ru_rate(speed):
+    for limit, name in RU_RATES:
+        if speed < limit:
+            return name
+    return "x-fast"
+
+
+def kokoro_lang(voice):
+    return "en-gb" if voice.startswith("b") else "en-us"  # bf_/bm_ are the British voices
+
+
+# ---------- voices ----------
+
+class Voices:
+    """Kokoro for English, Silero for Russian; each loaded once, in the background, at start."""
+
+    def __init__(self, models, ru, tmp):
+        self.models, self.ru_on, self.tmp = models, ru, tmp
+        self.kokoro = self.silero = None
+        self.errors = {}
+        self.loaded = {"en": threading.Event(), "ru": threading.Event()}
+        self.n = 0
+
+    def available(self):
+        return {"en": os.path.exists(os.path.join(self.models, "kokoro-v1.0.onnx")),
+                "ru": self.ru_on and os.path.exists(os.path.join(self.models, "v5_ru.pt"))}
+
+    def preload(self):
+        def run():
+            try:
+                from kokoro_onnx import Kokoro
+                self.kokoro = Kokoro(os.path.join(self.models, "kokoro-v1.0.onnx"),
+                                     os.path.join(self.models, "voices-v1.0.bin"))
+            except Exception as e:  # the reason, never a traceback with text in it
+                self.errors["en"] = f"{type(e).__name__}: {e}"[:200]
+            finally:
+                self.loaded["en"].set()
+            if not self.available()["ru"]:
+                self.loaded["ru"].set()
+                return
+            try:
+                import torch
+                torch.set_num_threads(max(1, min(4, os.cpu_count() or 1)))
+                model = torch.package.PackageImporter(os.path.join(self.models, "v5_ru.pt")).load_pickle(
+                    "tts_models", "model")
+                model.to("cpu")
+                self.silero = model
+            except Exception as e:
+                self.errors["ru"] = f"{type(e).__name__}: {e}"[:200]
+            finally:
+                self.loaded["ru"].set()
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def unavailable(self, lang):
+        """Why lang cannot be said, or None."""
+        if not self.available()[lang]:
+            return "the Russian voices are not installed" if lang == "ru" else "the English voice is not installed"
+        self.loaded[lang].wait()
+        return self.errors.get(lang)
+
+    def synth(self, text, lang, voice, speed):
+        """A wav file for text; raises when the voice cannot say it."""
+        import soundfile
+        if lang == "ru":
+            from xml.sax.saxutils import escape
+            ssml = f'<speak><prosody rate="{ru_rate(speed)}">{escape(text)}</prosody></speak>'
+            audio = self.silero.apply_tts(ssml_text=ssml, speaker=voice, sample_rate=48000, put_accent=True,
+                                          put_yo=True)
+            samples, rate = audio.numpy(), 48000
+        else:
+            samples, rate = self.kokoro.create(text, voice=voice, speed=speed, lang=kokoro_lang(voice))
+        self.n += 1
+        path = os.path.join(self.tmp, f"piece-{os.getpid()}-{self.n}.wav")
+        soundfile.write(path, samples, rate)
+        return path
+
+
+class FakeVoice:
+    """Tests: silence of seconds_per_word per word, written with the standard library; "UNSAYABLE" raises."""
+
+    def __init__(self, seconds_per_word, tmp, log=None, ru=True):
+        self.spw, self.tmp, self.log, self.ru_on, self.n = seconds_per_word, tmp, log, ru, 0
+        self.lock = threading.Lock()
+
+    def available(self):
+        return {"en": True, "ru": self.ru_on}
+
+    def preload(self):
+        pass
+
+    def unavailable(self, lang):
+        return None if self.available()[lang] else "the Russian voices are not installed"
+
+    def synth(self, text, lang, voice, speed):
+        if "UNSAYABLE" in text:
+            raise ValueError("the fake voice cannot say this")
+        with self.lock:
+            self.n += 1
+            n = self.n
+        path = os.path.join(self.tmp, f"piece-{os.getpid()}-{n}.wav")
+        rate = 8000
+        frames = int(rate * self.spw * max(1, len(text.split())))
+        with wave.open(path, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes(b"\0\0" * frames)
+        return path
+
+
+# ---------- playing one file ----------
+
+class Player:
+    """The system player (argv from lib/player.js, "{file}" replaced); stop() kills it."""
+
+    def __init__(self, argv, fake_log=None):
+        self.argv, self.fake_log = argv, fake_log
+
+    def play(self, path, cancelled):
+        """Plays path until it ends or cancelled() is true. Returns None, or why it failed."""
+        if not self.argv:
+            return self._fake(path, cancelled)
+        argv = [path if a == "{file}" else a for a in self.argv]
+        try:
+            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL)
+        except OSError as e:
+            return f"cannot start {os.path.basename(argv[0])}: {e.strerror or e}"
+        while proc.poll() is None:
+            if cancelled():
+                proc.kill()
+                proc.wait()
+                return None
+            time.sleep(0.02)
+        return None if proc.returncode == 0 else f"{os.path.basename(argv[0])} exited with {proc.returncode}"
+
+    def _fake(self, path, cancelled):
+        with wave.open(path, "rb") as w:
+            seconds = w.getnframes() / w.getframerate()
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if cancelled():
+                return None
+            time.sleep(0.005)
+        return None
+
+
+# ---------- the queue ----------
+
+class Item:
+    def __init__(self, msg, conn, now):
+        self.id = msg["id"]
+        self.key = msg.get("key")
+        self.kind = msg["kind"]
+        self.tab = msg.get("tabId")
+        self.stamp = msg.get("stamp")
+        self.text = msg["text"]
+        self.lang = msg["lang"]
+        self.voice = msg["voice"]
+        self.speed = msg["speed"]
+        self.conn = conn
+        self.queued_at = now
+        self.cancel = None  # the result once something ended it: 'replaced' or 'stopped'
+        self.reason = None
+
+
+class Queue:
+    """Every rule of the order lives here, under one lock; play() runs on its own thread."""
+
+    def __init__(self, voice, player, send, broadcast, max_age=60.0, clock=time.monotonic, fake_log=None):
+        self.voice, self.player, self.send, self.broadcast = voice, player, send, broadcast
+        self.max_age, self.clock, self.fake_log = max_age, clock, fake_log
+        self.cv = threading.Condition()
+        self.waiting = []  # FIFO
+        self.current = []  # the items being played: [reply] or [reply, announcement cutting in] or [announcement]
+        self.seen = set()  # keys said or queued in this worker's life
+        self.newest = {}  # tab -> newest reply stamp
+        self.closed = False
+
+    # --- intake (reader threads) ---
+
+    def say(self, msg, conn):
+        with self.cv:
+            item = Item(msg, conn, self.clock())
+            if item.key is not None:
+                if item.key in self.seen:
+                    return self._answer(item, "duplicate")
+                self.seen.add(item.key)
+            if item.kind == "reply":
+                if item.stamp is not None and item.tab is not None:
+                    if item.stamp < self.newest.get(item.tab, float("-inf")):
+                        return self._answer(item, "dropped", "an older reply than the tab's newest")
+                    self.newest[item.tab] = item.stamp
+                for other in self._replies(item.tab):
+                    self._end(other, "replaced")
+            elif item.kind == "sample":
+                for other in self.current:
+                    self._end(other, "replaced")
+            if item.kind == "sample":
+                self.waiting.insert(0, item)
+            else:
+                self.waiting.append(item)
+            self.cv.notify_all()
+
+    def stop(self, tab=None, kind=None):
+        with self.cv:
+            for item in list(self.current) + list(self.waiting):
+                if (tab is None or item.tab == tab) and (kind is None or item.kind == kind):
+                    self._end(item, "stopped")
+            self.cv.notify_all()
+
+    def close(self):
+        with self.cv:
+            self.closed = True
+            for item in list(self.current) + list(self.waiting):
+                self._end(item, "stopped", "the voice process is stopping")
+            self.cv.notify_all()
+
+    # --- helpers, under the lock ---
+
+    def _replies(self, tab):
+        return [i for i in self.current + self.waiting if i.kind == "reply" and i.tab == tab]
+
+    def _end(self, item, result, reason=None):
+        """Ends a playing item (its piece stops at once) or takes a waiting one out."""
+        if item in self.waiting:
+            self.waiting.remove(item)
+            self._answer(item, result, reason)
+        elif item.cancel is None:
+            item.cancel, item.reason = result, reason
+
+    def _answer(self, item, result, reason=None):
+        msg = {"op": "done", "id": item.id, "result": result}
+        if reason:
+            msg["reason"] = reason
+        self.send(item.conn, msg)
+
+    def _expire(self):
+        now = self.clock()
+        for item in [i for i in self.waiting if i.kind in ("inbox", "calendar")]:
+            if now - item.queued_at > self.max_age:
+                self.waiting.remove(item)
+                self._answer(item, "dropped", f"waited over {int(self.max_age)} s")
+
+    def _take(self, announcements_only=False):
+        """The next item to play, or None: a sample first, then the oldest announcement, then the oldest reply."""
+        self._expire()
+        for i in self.waiting:
+            if i.kind == "sample" and not announcements_only:
+                self.waiting.remove(i)
+                return i
+        for i in self.waiting:
+            if i.kind in ("inbox", "calendar"):
+                self.waiting.remove(i)
+                return i
+        if announcements_only:
+            return None
+        if self.waiting:
+            return self.waiting.pop(0)
+        return None
+
+    # --- the playing thread ---
+
+    def run(self):
+        while True:
+            with self.cv:
+                item = None
+                while item is None and not self.closed:
+                    item = self._take()
+                    if item is None:
+                        self.cv.wait(0.25)
+                if self.closed:
+                    return
+            self._play(item)
+
+    def _play(self, item):
+        with self.cv:
+            self.current.append(item)
+        self.broadcast({"op": "playing", "id": item.id, "tabId": item.tab, "kind": item.kind, "playing": True})
+        result, reason = "played", None
+        try:
+            result, reason = self._play_pieces(item)
+        except Exception as e:  # never the thread: one item fails, the queue goes on
+            result, reason = "failed", f"{type(e).__name__}"
+            log_error("play: " + traceback.format_exc(limit=3))
+        with self.cv:
+            self.current.remove(item)
+            if item.cancel:
+                result, reason = item.cancel, item.reason
+            self._answer(item, result, reason)
+        self.broadcast({"op": "playing", "id": item.id, "tabId": item.tab, "kind": item.kind, "playing": False})
+
+    def _play_pieces(self, item):
+        lang = item.lang
+        why = self.voice.unavailable(lang)
+        if why:
+            return "failed", why
+        text = SAMPLE_TEXT[lang] if item.kind == "sample" and not item.text else item.text
+        parts = pieces(text)
+        if not parts:
+            return "played", None
+        said, failed, player_error = 0, 0, None
+        cancelled = lambda: item.cancel is not None or self.closed
+        next_file = self._synth_async(parts[0], item)
+        for i in range(len(parts)):
+            path = next_file.wait()
+            next_file = self._synth_async(parts[i + 1], item) if i + 1 < len(parts) else None
+            if cancelled():
+                remove(path)
+                break
+            if path is None:
+                failed += 1
+            else:
+                if self.fake_log:
+                    self.fake_log({"id": item.id, "kind": item.kind, "tabId": item.tab, "piece": parts[i],
+                                   "lang": lang, "voice": item.voice, "speed": item.speed})
+                err = self.player.play(path, cancelled)
+                remove(path)
+                if err:
+                    player_error = err
+                    break
+                said += 1
+            if item.kind == "reply" and not cancelled():
+                # An announcement waiting cuts in here, after the piece just said, and the reply goes on.
+                while True:
+                    with self.cv:
+                        ann = self._take(announcements_only=True)
+                    if ann is None:
+                        break
+                    self._play(ann)
+        if next_file is not None:
+            remove(next_file.wait())
+        if player_error:
+            return "failed", player_error
+        if said == 0 and failed and not cancelled():
+            return "failed", "the voice could not say it"
+        return "played", None
+
+    def _synth_async(self, text, item):
+        """The next piece is made while this one plays: a one-slot future on its own thread."""
+        box = {"done": threading.Event(), "path": None}
+
+        def make():
+            try:
+                box["path"] = self.voice.synth(text, item.lang, item.voice, item.speed)
+            except Exception as e:  # a piece the voice cannot say is skipped, never the rest
+                log_error(f"voice: a piece skipped ({type(e).__name__})")
+            finally:
+                box["done"].set()
+
+        threading.Thread(target=make, daemon=True).start()
+
+        class Pending:
+            @staticmethod
+            def wait():
+                box["done"].wait()
+                return box["path"]
+
+        return Pending
+
+
+def remove(path):
+    if path:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+# ---------- logging: reasons only, never text ----------
+
+LOG = {"path": None}
+
+
+def log_error(line):
+    path = LOG["path"]
+    if not path:
+        return
+    try:
+        if os.path.exists(path) and os.path.getsize(path) > 256 * 1024:
+            os.truncate(path, 0)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line.rstrip()}\n")
+    except OSError:
+        pass
+
+
+# ---------- checking a message ----------
+
+def valid_say(msg):
+    """None when msg is a say or sample this worker will take, else why not."""
+    if not isinstance(msg.get("id"), str) or not 0 < len(msg["id"]) <= 100:
+        return "bad id"
+    kind = msg.get("kind")
+    if kind not in KINDS + ("sample",):
+        return "bad kind"
+    if msg.get("lang") not in ("en", "ru"):
+        return "bad lang"
+    if not isinstance(msg.get("voice"), str) or not re.fullmatch(r"[a-z][a-z_]{1,31}", msg["voice"]):
+        return "bad voice"
+    speed = msg.get("speed")
+    if not isinstance(speed, (int, float)) or isinstance(speed, bool) or not 0.5 <= speed <= 2.0:
+        return "bad speed"
+    text = msg.get("text", "")
+    if not isinstance(text, str) or len(text) > MAX_TEXT or (kind != "sample" and not text.strip()):
+        return "bad text"
+    for name in ("key", "tabId"):
+        v = msg.get(name)
+        if v is not None and (not isinstance(v, str) or not 0 < len(v) <= 300):
+            return f"bad {name}"
+    stamp = msg.get("stamp")
+    if stamp is not None and (not isinstance(stamp, (int, float)) or isinstance(stamp, bool)):
+        return "bad stamp"
+    return None
+
+
+# ---------- the socket ----------
+
+class Server:
+    def __init__(self, args, queue_factory):
+        self.args = args
+        self.conns = set()
+        self.lock = threading.Lock()
+        self.queue = queue_factory(self.send, self.broadcast)
+        self.stopping = threading.Event()
+
+    def send(self, conn, msg):
+        if conn is None:
+            return
+        data = (json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8")
+        try:
+            with conn.wlock:
+                conn.write(data)
+        except OSError:
+            conn.close()
+
+    def broadcast(self, msg):
+        with self.lock:
+            conns = [c for c in self.conns if c.hello]
+        for c in conns:
+            self.send(c, msg)
+
+    def handle(self, conn, msg):
+        op = msg.get("op")
+        if op == "hello":
+            conn.hello = True
+            self.send(conn, {"op": "hello", "protocol": PROTOCOL, "pid": os.getpid(),
+                             "voices": self.queue.voice.available()})
+            return
+        if not conn.hello:
+            return
+        if op in ("say", "sample"):
+            if op == "sample":
+                msg = {**msg, "kind": "sample", "text": msg.get("text") or ""}
+            why = valid_say(msg)
+            if why:
+                if isinstance(msg.get("id"), str):
+                    self.send(conn, {"op": "done", "id": msg["id"][:100], "result": "failed", "reason": why})
+                return
+            self.queue.say(msg, conn)
+        elif op == "stop":
+            tab, kind = msg.get("tabId"), msg.get("kind")
+            if tab is not None and not isinstance(tab, str):
+                return
+            if kind is not None and kind not in KINDS + ("sample",):
+                return
+            self.queue.stop(tab, kind)
+        elif op == "quit":
+            self.stopping.set()
+
+    def serve_conn(self, conn):
+        with self.lock:
+            self.conns.add(conn)
+        buf = b""
+        try:
+            while not self.stopping.is_set():
+                data = conn.read()
+                if not data:
+                    break
+                buf += data
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    if not line.strip():
+                        continue
+                    try:
+                        msg = json.loads(line.decode("utf-8"))
+                    except (ValueError, UnicodeDecodeError):
+                        continue
+                    if isinstance(msg, dict):
+                        self.handle(conn, msg)
+                if len(buf) > MAX_LINE:
+                    break  # a line this long is not ours: the connection goes
+        except OSError:
+            pass
+        finally:
+            with self.lock:
+                self.conns.discard(conn)
+            conn.close()
+
+
+class SocketConn:
+    def __init__(self, sock):
+        self.sock, self.hello, self.wlock = sock, False, threading.Lock()
+
+    def read(self):
+        return self.sock.recv(65536)
+
+    def write(self, data):
+        self.sock.sendall(data)
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+class PipeConn:
+    """Windows: a multiprocessing named-pipe connection (message mode); lines are split the same way. Untested."""
+
+    def __init__(self, conn):
+        self.conn, self.hello, self.wlock = conn, False, threading.Lock()
+
+    def read(self):
+        try:
+            return self.conn.recv_bytes()
+        except EOFError:
+            return b""
+
+    def write(self, data):
+        self.conn.send_bytes(data)
+
+    def close(self):
+        try:
+            self.conn.close()
+        except OSError:
+            pass
+
+
+def take_lock(run):
+    """The app's one worker: an OS lock held for the process's life, released by the OS when it dies."""
+    path = os.path.join(run, "worker.lock")
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    os.ftruncate(fd, 0)
+    os.write(fd, str(os.getpid()).encode())
+    return fd
+
+
+def listen(address):
+    if os.name == "nt":
+        from multiprocessing.connection import Listener
+        listener = Listener(address=address, family="AF_PIPE")
+        return lambda: PipeConn(listener.accept()), listener.close
+    try:
+        os.unlink(address)  # a killed worker's socket: we hold the lock, so nobody serves it
+    except FileNotFoundError:
+        pass
+    # Bound under a temporary name and renamed once listening: the path appears only when a connect can succeed
+    # (between bind and listen a client gets "refused" and would take the worker for dead).
+    temp = f"{address}.{os.getpid()}"
+    remove(temp)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    old = os.umask(0o177)
+    try:
+        sock.bind(temp)
+    finally:
+        os.umask(old)
+    sock.listen(16)
+    os.replace(temp, address)
+    return lambda: SocketConn(sock.accept()[0]), sock.close
+
+
+def check(args):
+    """The install's last step: load the voice and make one sentence, with no sound. Exit 0 and a JSON line."""
+    tmp = os.path.join(args.run, "tmp")
+    os.makedirs(tmp, exist_ok=True)
+    voice = Voices(args.models, args.lang == "ru", tmp)
+    t0 = time.monotonic()
+    voice.preload()
+    why = voice.unavailable(args.lang)
+    if why:
+        print(why, file=sys.stderr)
+        return 1
+    loaded = time.monotonic() - t0
+    path = voice.synth(SAMPLE_TEXT[args.lang], args.lang, "xenia" if args.lang == "ru" else "af_heart", 1.0)
+    remove(path)
+    print(json.dumps({"lang": args.lang, "load": round(loaded, 2), "total": round(time.monotonic() - t0, 2)}))
+    return 0
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="speak_worker")
+    p.add_argument("--run", required=True)
+    p.add_argument("--socket")
+    p.add_argument("--models", required=True)
+    p.add_argument("--player", default="[]")
+    p.add_argument("--ru", action="store_true")
+    p.add_argument("--max-age", type=float, default=60.0)
+    p.add_argument("--fake-voice", type=float, default=None)  # tests: seconds of silence per word
+    p.add_argument("--fake-log")  # tests: every piece played, one JSON line each
+    p.add_argument("--check", action="store_true")
+    p.add_argument("--lang", default="en")
+    args = p.parse_args(argv)
+    if args.check:
+        return check(args)
+    os.makedirs(args.run, exist_ok=True)
+    LOG["path"] = os.path.join(args.run, "worker.log")
+    lock = take_lock(args.run)
+    if lock is None:
+        return EXIT_LOCKED
+    tmp = os.path.join(args.run, "tmp")
+    os.makedirs(tmp, exist_ok=True)
+    for name in os.listdir(tmp):  # pieces a killed worker left behind
+        remove(os.path.join(tmp, name))
+    os.environ["TORCH_HOME"] = os.path.join(args.run, "torch")  # nothing of torch's in the person's home
+
+    fake_log = None
+    if args.fake_log:
+        log_lock = threading.Lock()
+
+        def fake_log(entry):
+            with log_lock, open(args.fake_log, "a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+    if args.fake_voice is not None:
+        voice = FakeVoice(args.fake_voice, tmp, ru=args.ru)
+    else:
+        voice = Voices(args.models, args.ru, tmp)
+    player = Player([] if args.fake_voice is not None else json.loads(args.player))  # tests: no sound, ever
+    server = Server(args, lambda send, broadcast: Queue(voice, player, send, broadcast, args.max_age,
+                                                        fake_log=fake_log))
+    accept, close = listen(args.socket)
+    voice.preload()
+    threading.Thread(target=server.queue.run, daemon=True).start()
+
+    def acceptor():
+        while not server.stopping.is_set():
+            try:
+                conn = accept()
+            except OSError:
+                return
+            threading.Thread(target=server.serve_conn, args=(conn,), daemon=True).start()
+
+    threading.Thread(target=acceptor, daemon=True).start()
+    # The host closes our stdin when it goes (and a crashed host's pipe reaches EOF): then this worker goes too.
+    threading.Thread(target=lambda: (sys.stdin.buffer.read(), server.stopping.set()), daemon=True).start()
+    try:
+        print(json.dumps({"op": "listening", "protocol": PROTOCOL, "pid": os.getpid()}), flush=True)
+    except OSError:
+        pass
+    server.stopping.wait()
+    server.queue.close()
+    time.sleep(0.05)  # the 'done' answers out before the sockets close
+    close()
+    if os.name != "nt":
+        remove(args.socket)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        code = main()
+    except KeyboardInterrupt:
+        code = 0
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except OSError:
+        pass
+    # os._exit, not sys.exit: the stdin watcher is a daemon thread blocked in a read, and a normal shutdown aborts on
+    # its buffer lock ("could not acquire lock ... at interpreter shutdown", SIGABRT; seen on 3.15).
+    os._exit(code)

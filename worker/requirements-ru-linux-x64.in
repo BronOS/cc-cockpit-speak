@@ -1,0 +1,4 @@
+# Linux: PyTorch's CPU build (PyPI's Linux torch pulls several GB of CUDA packages), the rest from PyPI. Both indexes
+# are searched for the best match; that is safe here because every file is pinned by its hash in the .txt.
+torch==2.15.0+cpu
+scipy==1.18.1

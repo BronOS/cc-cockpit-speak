@@ -1,0 +1,4 @@
+# The Russian voice's packages (Silero v5_ru on PyTorch), on top of the English ones; scipy is imported by the model's
+# own package (it fails to load without it). lib/pins.js says how the per-platform files are made from this one.
+torch==2.15.0
+scipy==1.18.1
