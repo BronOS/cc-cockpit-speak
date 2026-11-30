@@ -919,6 +919,29 @@ test('a streamed reply: its first sentences, then appends (those sent while the 
   }
 })
 
+test("a streamed reply: the worker's starved and fed reports reach the say's onStarved", { skip, timeout: 20000 }, async () => {
+  const { w, readPlayed, close } = windows(1)
+  const rt = w[0].rt
+  try {
+    const seen = []
+    const p = rt.say(reply('s1', 'One.', 't1', { stream: true }), { onStarved: (on) => seen.push(on) })
+    await until(() => seen.length === 1, 'starved once its text was said')
+    assert.deepEqual(seen, [true])
+    rt.append('s1', 'Two.')
+    await until(() => readPlayed().some((x) => x.id === 's1' && x.piece === 'Two.'), 'the appended piece')
+    assert.equal(seen[1], false)
+    rt.end('s1')
+    assert.deepEqual(await p, { result: 'played' })
+    // A listener that throws is the host's own trouble: the runtime goes on.
+    const q = rt.say(reply('s2', 'Three.', 't1', { stream: true }), { onStarved: () => { throw new Error('boom') } })
+    await until(() => readPlayed().some((x) => x.id === 's2'), 'said')
+    rt.end('s2')
+    assert.equal((await q).result, 'played')
+  } finally {
+    close()
+  }
+})
+
 test('a streamed reply ended while the worker starts goes as one whole say; a stop of its tab stops it', { skip, timeout: 20000 }, async () => {
   const { w, readPlayed, close } = windows(1)
   const rt = w[0].rt

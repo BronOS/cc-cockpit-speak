@@ -63,10 +63,14 @@ class Recorder:
         self.events = []
         self.played = []
         self.full = []
+        self.starved = []  # (id, starved) reports to the host, in order
 
     def send(self, conn, msg):
         with self.lock:
-            self.done[msg["id"]] = msg
+            if msg.get("op") == "starved":
+                self.starved.append((msg["id"], msg["starved"]))
+            else:
+                self.done[msg["id"]] = msg
 
     def broadcast(self, msg):
         with self.lock:
@@ -270,6 +274,22 @@ class Streams(StreamQueue, unittest.TestCase):
         self.assertEqual(self.rec.result("a"), "played")
         self.assertEqual(self.said(), ["One.", "Two."])
 
+    def test_the_host_hears_when_the_voice_is_starved_and_when_it_is_fed(self):
+        self.open("a", "One.")
+        until(lambda: self.rec.starved == [("a", True)], "a starved report")
+        self.q.append("a", "Two.", self.conn)
+        until(lambda: "Two." in self.said(), "the appended piece")
+        until(lambda: self.rec.starved[:2] == [("a", True), ("a", False)], "a fed report")
+        until(lambda: len(self.rec.starved) == 3, "starved again after Two.")
+        self.q.end("a", self.conn)
+        self.assertEqual(self.rec.result("a"), "played")
+        self.assertEqual(self.rec.starved, [("a", True), ("a", False), ("a", True), ("a", False)])
+
+    def test_a_reply_never_streamed_gets_no_starved_report(self):
+        self.q.say(say("w", "One. Two."), self.conn)
+        self.assertEqual(self.rec.result("w"), "played")
+        self.assertEqual(self.rec.starved, [])
+
     def test_end_with_nothing_more(self):
         self.q.say(say("a", "Only one. And a second.", stream=True), self.conn)
         self.q.end("a", self.conn)
@@ -357,6 +377,17 @@ class StreamIdle(StreamQueue, unittest.TestCase):
         end = [e for e in self.events if e[0] == "stream-end"]
         self.assertEqual(end, [("stream-end", "a", {"reason": "no text from the host for 0.6 s", "appends": 0})])
         self.assertEqual(self.said(), ["One."])
+
+    def test_a_slow_host_while_the_voice_is_still_busy_is_not_cut(self):
+        # 40 words play for about 0.8 s; the next text comes 1 s after the say, past the 0.6 s bound but while the
+        # voice still had text: the bound counts only while the voice is starved.
+        self.open("a", " ".join(["Word."] * 40))
+        time.sleep(0.9)
+        self.q.append("a", "Late.", self.conn)
+        self.q.end("a", self.conn)
+        self.assertEqual(self.rec.result("a"), "played")
+        self.assertEqual(self.said()[-1], "Late.")
+        self.assertEqual([e for e in self.events if e[0] == "stream-end"][0][2]["reason"], "end")
 
     def test_each_append_restarts_the_idle_clock(self):
         self.open("a", "One.")

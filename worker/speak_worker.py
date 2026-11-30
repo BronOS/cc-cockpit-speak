@@ -21,8 +21,9 @@ and reached over a local socket (a Unix socket on macOS and Linux, a named pipe 
   about a second). A piece the voice cannot say is skipped, never the rest.
 - A reply may come as a stream (a say with stream: true, then append and end from the same connection), while its
   translation is being written: the item plays as its text grows. When it has said all it has, it waits for more (the
-  lock released, so stop, replace, close and announcements go on as usual), and ends once the host sends end, its
-  connection goes, or nothing came for STREAM_IDLE seconds (a host that hung).
+  lock released, so stop, replace, close and announcements go on as usual; its host hears {op: starved, starved: true},
+  then false once text came), and ends once the host sends end, its connection goes, or its voice waited STREAM_IDLE
+  seconds with nothing to say (a host that hung).
 - Text is never written to stderr or a log: the host shows the last stderr line of an early death as the reason.
 
 Only the standard library is imported until a voice is loaded, so the tests run on any Python 3.10+ with --fake-voice.
@@ -56,7 +57,9 @@ TOO_LONG = object()  # a piece the voice did not make in time
 CANCELLED = object()  # the item was stopped while its piece was being made
 LOAD_TIMEOUT = 180  # seconds for a voice to load; past it the item fails and the queue goes on
 SYNTH_TIMEOUT = 60  # seconds for one piece to be made
-STREAM_IDLE = 30  # seconds an open (streamed) item waits for its host's next text before it ends itself
+# Seconds an open (streamed) item, its voice starved, waits for its host's next text before it ends itself: a host
+# that hung. Longer than the host's own stall (lib/pieces.js STARVED_MS, 20 s), which ends a slow translation first.
+STREAM_IDLE = 30
 ENDED = object()  # an open item has no more text: its host ended it, went, or went quiet
 RECENT_MAX = 20  # the Recent panel's list: in this process's memory only, never on disk or in the log
 RECENT_TEXT = 20000  # characters of each row's text sent to the hosts
@@ -386,8 +389,12 @@ class Item:
         # A streamed reply: open while its host may still append text (only from conn, the one that said it). A
         # repeat plays a row's whole text and is never open.
         self.open = bool(msg.get("stream")) and self.kind == "reply" and not self.repeat
-        self.touched = now  # the last say or append: the idle bound counts from it
+        self.touched = now  # the last say or append
         self.appends = 0
+        # Since when the voice has played all of this open item's text and waits for more (None while it has some):
+        # the host hears it ("starved", then "fed"), which is what its own stall counts, and the idle bound counts
+        # from it, so a host slow to send while the voice is still busy is never taken for a dead one.
+        self.starved_at = None
 
 
 class Feed:
@@ -472,6 +479,7 @@ class Queue:
             item.text = f"{item.text} {text}"
             item.appends += 1
             item.touched = self.clock()
+            self._fed(item)
             self._recent_text(item, broadcast=False)  # the panel gets the whole text at the end
             self.cv.notify_all()
 
@@ -529,6 +537,21 @@ class Queue:
             if item.id == id and item.open and item.conn is conn:
                 return item
         return None
+
+    def _starve(self, item):
+        """The voice played all an open item has and waits for more: its host hears it once, until fed."""
+        with self.cv:
+            if item.open and item.starved_at is None and item.cancel is None:
+                item.starved_at = self.clock()
+                self.send(item.conn, {"op": "starved", "id": item.id, "starved": True})
+
+    def _fed(self, item):
+        """Text came (or the wait ended): the host's starved report is taken back. Under the lock. A report sent just
+        before an append reached the worker reaches the host after it handed that text over; this one, sent after
+        the append, then stops the host's stall again (one connection keeps the order)."""
+        if item.starved_at is not None:
+            item.starved_at = None
+            self.send(item.conn, {"op": "starved", "id": item.id, "starved": False})
 
     def _close_stream(self, item, reason):
         item.open = False
@@ -693,12 +716,19 @@ class Queue:
         said, failed, player_error = 0, 0, None
         cancelled = lambda: item.cancel is not None or self.closed
         heard_s, heard_chars = 0.0, 0  # for the estimate of the time left: seconds per character so far
-        # While an open item waits for its next text, an announcement waiting cuts in (as it does between pieces).
-        cut_in = (lambda: self._cut_in(item)) if item.kind == "reply" else None
+        # While an open item waits for its next text the voice is starved (its host hears it), and an announcement
+        # waiting cuts in (as it does between pieces).
+        def waiting():
+            self._starve(item)
+            self._cut_in(item)
+
+        cut_in = waiting if item.kind == "reply" else None
         next_file = self._synth_async(item, feed, 0)
         i = 0
         while True:
             path = next_file.wait(cancelled, cut_in)
+            with self.cv:
+                self._fed(item)
             if path is ENDED:
                 next_file = None  # no more text: the item is done
                 break
@@ -782,7 +812,7 @@ class Queue:
                     continue
                 if not item.open:
                     return None
-                if self.clock() - item.touched > self.stream_idle:
+                if item.starved_at is not None and self.clock() - item.starved_at > self.stream_idle:
                     # Its host went quiet (hung, or died with its connection still open): what was said stays said.
                     self._close_stream(item, f"no text from the host for {self.stream_idle:g} s")
                     continue
