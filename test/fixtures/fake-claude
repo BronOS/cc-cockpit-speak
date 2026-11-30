@@ -1,0 +1,31 @@
+#!/usr/bin/env node
+'use strict'
+// A fake claude for the translation tests, shaped after the real one (2.1.332): --help prints the flag list
+// ("-p, --print", "--model <model>", ...), and -p reads the text on stdin and prints the answer on stdout.
+// FAKE_CLAUDE_MODE: ok (prints "RU(" + stdin + ")"), hang (sleeps 31 s, then exits: never loops), fail (stderr
+// and exit 1), empty (exit 0, no output). FAKE_CLAUDE_HELP_DROP: a flag to leave out of --help.
+// FAKE_CLAUDE_ARGV: a file each run appends its argv to (JSON, one line).
+const fs = require('node:fs')
+const argv = process.argv.slice(2)
+if (process.env.FAKE_CLAUDE_ARGV) fs.appendFileSync(process.env.FAKE_CLAUDE_ARGV, JSON.stringify(argv) + '\n')
+if (argv[0] === '--help') {
+  const flags = ['-p, --print', '--model <model>', '--effort <level>', '--safe-mode', '--restricted', '--strict-mcp-config',
+    '--tools <tools...>', '--permission-prompts <mode>', '--no-session-persistence', '--output-format <format>',
+    '--system-prompt <prompt>']
+  const drop = process.env.FAKE_CLAUDE_HELP_DROP
+  const lines = flags.filter((f) => !drop || f.split(/[ ,]/).filter(Boolean).indexOf(drop) === -1)
+  process.stdout.write('Usage: claude [options] [command] [prompt]\n\nOptions:\n' + lines.map((l) => '  ' + l + '  some help').join('\n') + '\n')
+  process.exit(0)
+}
+const mode = process.env.FAKE_CLAUDE_MODE || 'ok'
+let input = ''
+process.stdin.on('data', (d) => (input += d))
+process.stdin.on('end', () => {
+  if (mode === 'hang') return void setTimeout(() => process.exit(0), 31000)
+  if (mode === 'fail') {
+    process.stderr.write('Error: something broke\n')
+    process.exit(1)
+  }
+  if (mode === 'empty') process.exit(0)
+  process.stdout.write('RU(' + input + ')\n')
+})

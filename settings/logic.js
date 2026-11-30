@@ -1,0 +1,106 @@
+'use strict'
+// The Speak settings page's decisions, free of the DOM so node:test can check them (test/settings-page.test.js
+// requires this file; the page loads it as a classic script before index.js, where these become globals).
+// index.js only turns them into elements, every string through textContent. The host checks every save
+// (lib/settings.js) and refuses one that does not fit, so nothing here is a promise of validity.
+
+/** The install box: what the head's chip says and which card the page draws, from the runtime's state. */
+function installView(rt) {
+  if (!rt) return { mode: 'absent', chip: { label: 'Missing', off: true } }
+  if (rt.supported === false) return { mode: 'unsupported', chip: { label: 'Not supported', off: true } }
+  if (rt.phase === 'installing') {
+    const i = rt.installing || {}
+    const total = Number(i.total)
+    const done = Number(i.done)
+    const percent = total > 0 && done >= 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : null
+    return {
+      mode: 'installing',
+      chip: { label: 'Installing', spinner: true },
+      lang: i.lang === 'ru' ? 'ru' : 'en',
+      stepName: String(i.step || 'Starting'),
+      step: String(i.step || 'Starting') + (percent !== null ? ': ' + amountText(done, total) : ''),
+      percent,
+    }
+  }
+  if (rt.phase === 'error') return { mode: 'error', chip: { label: 'Error', off: true }, error: String(rt.error || 'unknown error') }
+  if (rt.phase === 'ready' && rt.voices && rt.voices.en) {
+    return { mode: 'ready', chip: { label: rt.worker === 'up' || !rt.worker ? 'Ready' : 'Starting', off: false }, ru: !!rt.voices.ru, player: rt.player || null }
+  }
+  return { mode: 'missing', chip: { label: 'Not installed', off: true } }
+}
+
+/**
+ * The install's steps as the page saw them: the runtime names only the current one, so earlier steps the page saw
+ * are shown done, then the current one. A new install (another language, or the list restarting) starts over.
+ */
+function stepsSeen(seen, view) {
+  if (!view || view.mode !== 'installing') return { lang: null, steps: [] }
+  const name = view.stepName
+  const prev = seen && seen.lang === view.lang ? seen.steps : []
+  if (!name) return { lang: view.lang, steps: prev }
+  if (prev.length && prev[prev.length - 1] === name) return { lang: view.lang, steps: prev }
+  if (prev.includes(name)) return { lang: view.lang, steps: [name] }
+  return { lang: view.lang, steps: [...prev, name].slice(-8) }
+}
+
+/**
+ * True when the new state differs from the old one only in the install's progress, so the page patches the bar
+ * and the step in place instead of drawing everything again (which would close an open drop-down mid-install).
+ */
+function progressOnly(prev, next) {
+  if (!prev || !next || !prev.runtime || !next.runtime) return false
+  if (prev.runtime.phase !== 'installing' || next.runtime.phase !== 'installing') return false
+  const strip = (m) => JSON.stringify({ ...m, runtime: { ...m.runtime, installing: m.runtime.installing && { lang: m.runtime.installing.lang, step: m.runtime.installing.step } } })
+  return strip(prev) === strip(next)
+}
+
+/** "182 of 337 MB" for byte counts, else "3 of 7". */
+function amountText(done, total) {
+  if (total >= 1e6) return Math.round(done / 1e6) + ' of ' + Math.round(total / 1e6) + ' MB'
+  return done + ' of ' + total
+}
+
+function tabsOnText(n) {
+  if (!n) return 'No tabs on in this window'
+  return n + (n === 1 ? ' tab' : ' tabs') + ' on in this window'
+}
+
+/** The settings with one field changed (path like ['inbox', 'on']); the original is left alone. */
+function withChange(settings, pathParts, value) {
+  const out = JSON.parse(JSON.stringify(settings))
+  let o = out
+  for (const k of pathParts.slice(0, -1)) o = o[k]
+  o[pathParts[pathParts.length - 1]] = value
+  return out
+}
+
+/** Inbox groups to offer: the window's groups in force, then picked ids Inbox does not show now (kept, named by id). */
+function groupChoices(groups, picked) {
+  const list = Array.isArray(groups) ? groups.map((g) => ({ id: g.id, name: g.name })) : []
+  for (const id of picked || []) if (!list.some((g) => g.id === id)) list.push({ id, name: id, missing: true })
+  if (!list.length) list.push({ id: 'now', name: 'Now' })
+  return list
+}
+
+/** The groups after a checkbox: in Inbox's order, no repeats. */
+function toggleGroup(picked, id, on) {
+  const set = new Set(picked || [])
+  if (on) set.add(id)
+  else set.delete(id)
+  return [...set]
+}
+
+const MODEL_LABELS = { haiku: 'Haiku', sonnet: 'Sonnet', opus: 'Opus' }
+const EFFORT_LABELS = { default: 'Default', low: 'Low', medium: 'Medium', high: 'High' }
+
+/** The lead time typed in the box: a whole number of minutes, or null (the box is put back). */
+function leadOf(text, { min, max }) {
+  const t = String(text).trim()
+  if (!/^\d{1,2}$/.test(t)) return null
+  const n = Number(t)
+  return n >= min && n <= max ? n : null
+}
+
+const api = { installView, stepsSeen, progressOnly, amountText, tabsOnText, withChange, groupChoices, toggleGroup, leadOf, MODEL_LABELS, EFFORT_LABELS }
+if (typeof module === 'object' && module.exports) module.exports = api
+else globalThis.SpeakLogic = api
