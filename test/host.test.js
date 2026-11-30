@@ -612,6 +612,26 @@ test('a translation that fails before its first sentence says the English origin
   }
 })
 
+test('the first-speech bound holds until the say is made: a slow stop check after the first sentence still falls back', T, async () => {
+  const s = setup({ runtime: { voices: { en: true, ru: true } }, pieceOptions: { firstSentenceMs: 300 } })
+  try {
+    await saveSettings(s.f, RU)
+    // The stop stamp's read turns slow once claude runs: the check before the first say outlasts the bound.
+    const get = s.f.ctx.appStorage.get.bind(s.f.ctx.appStorage)
+    s.f.ctx.appStorage.get = async (k) => {
+      if (k === 'stoppedAt' && s.spawned.some((a) => a.includes('-p'))) await new Promise((r) => setTimeout(r, 800))
+      return get(k)
+    }
+    s.f.reply(reply('a', 'Hello there.'))
+    await until(() => s.rt.says().length === 1)
+    await new Promise((r) => setTimeout(r, 1200))
+    assert.deepEqual(s.rt.says().map((x) => [x.text, x.lang, x.stream]), [['Hello there.', 'en', undefined]])
+    assert.match(s.speak.last.error, /translation: no translated sentence within 0\.3 s; spoke the original text/)
+  } finally {
+    s.done()
+  }
+})
+
 test('a translation that fails after its first sentence stops the reading there: the item ends, no English', T, async () => {
   const s = setup({ runtime: { voices: { en: true, ru: true } }, env: { FAKE_CLAUDE_MODE: 'fail-mid' } })
   try {

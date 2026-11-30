@@ -372,6 +372,32 @@ test('the first-speech clock counts from the reply\'s start: a wait for a slot i
   }
 })
 
+test('confirmSpeech: the first-speech clock runs past the last hand-over until spoken(); an abort meanwhile cancels', T, async () => {
+  const s = setup()
+  try {
+    const late = (p) => Promise.race([p, sleep(1500).then(() => ({ ok: 'still waiting' }))])
+    // Never spoken: all handed over, and still the bound fails it.
+    let r = await late(s.run('Alpha one.', { firstSentenceMs: 300, confirmSpeech: true }).job.done)
+    assert.deepEqual([r.ok, r.reason, r.said], [false, 'no translated sentence within 0.3 s', true])
+    // Spoken in time: ok.
+    const a = s.run('Alpha one.', { firstSentenceMs: 300, confirmSpeech: true })
+    while (!a.got.length) await sleep(5)
+    a.job.spoken()
+    r = await late(a.job.done)
+    assert.equal(r.ok, true)
+    // Aborted while held: cancelled at once.
+    const ac = new AbortController()
+    const b = s.run('Alpha one.', { firstSentenceMs: 1000, confirmSpeech: true, signal: ac.signal })
+    while (!b.got.length) await sleep(5)
+    await sleep(50)
+    ac.abort()
+    r = await late(b.job.done)
+    assert.deepEqual([r.ok, r.reason], [false, 'cancelled'])
+  } finally {
+    s.done()
+  }
+})
+
 // ---- a voice that reads only its own script: the reminder and the fix step ----
 
 const LATIN = /[A-Za-z0-9]/

@@ -707,6 +707,7 @@ function createSpeak(ctx, deps = {}) {
       // The worker says when the voice has said all it got and waits: the reply's stall counts only then.
       const onStarved = (on) => job && job.starved(on)
       said = Promise.resolve(runtime.say({ ...base, id, text, lang: p.to, voice: s.voices[p.to], stream: true }, { onStarved }))
+      if (job) job.spoken() // the first-speech clock ran through the stop check above; it stops at the say
       said.then(
         (res) => {
           noteResult('reply', res)
@@ -718,6 +719,7 @@ function createSpeak(ctx, deps = {}) {
     const n = logStart('reply', s, p.source)
     const t0 = Date.now()
     let r
+    let stale = false // the reply went stale before its translation ended (read before this function aborts run itself)
     try {
       // In pieces translated side by side, handed over in order (lib/pieces.js); one --help check for all of them.
       job = translateReply(translator, p.source, {
@@ -732,14 +734,19 @@ function createSpeak(ctx, deps = {}) {
         fix: translator.canFix(p.to) ? (kept, o) => translator.fixWords(kept, o) : undefined,
         // Read before each claude spawn: a Stop or Pause all in another window reaches this one only by the stamp.
         gate: async () => replies.current(tabId, t.gen) && (await stillWanted(startedAt)),
+        confirmSpeech: true,
         ...(deps.pieceOptions || {}),
       })
       r = await job.done
+      stale = run.signal.aborted
+      // Failed with nothing said (the first-speech bound among the reasons): a hand-over still in its stop check must
+      // not start the item after the English original.
+      if (!r.ok && !said) run.abort()
       await chain
     } finally {
       t.signal.removeEventListener('abort', onStale)
     }
-    const cancelled = !r.ok && (r.reason === 'cancelled' || run.signal.aborted)
+    const cancelled = !r.ok && (r.reason === 'cancelled' || stale)
     // Counts and times only, never the text. first sentence: to the first text handed to the voice.
     const first = r.firstMs === null ? 'none' : `${r.firstMs} ms`
     const pieces = `${r.pieces} piece${r.pieces === 1 ? '' : 's'}`
