@@ -99,6 +99,36 @@ test('an effort pick needs --effort in help', T, async () => {
   }
 })
 
+test('a claude that printed the translation and then failed: the reason never carries stdout', T, async () => {
+  const s = setup({ FAKE_CLAUDE_MODE: 'print-fail' })
+  try {
+    const r = await s.tr.translate('Secret-Marker-55 is done.', PICK)
+    assert.equal(r.ok, false)
+    assert.equal(r.reason, 'claude exited with code 1')
+    assert.ok(!r.reason.includes('Secret-Marker-55'))
+  } finally {
+    s.done()
+  }
+})
+
+test('a translation is at most 3 times its source, cut at a sentence, then the rest-on-screen sentence', T, async () => {
+  const s = setup({ FAKE_CLAUDE_MODE: 'long' })
+  try {
+    const src = 'Hello there.'
+    const r = await s.tr.translate(src, PICK)
+    assert.equal(r.ok, true)
+    assert.ok(r.text.length <= 3 * src.length, r.text.length + ' chars')
+    assert.ok(r.text.endsWith('Остальное на экране.'), r.text)
+  } finally {
+    s.done()
+  }
+  const { capLength } = require('../lib/translate')
+  assert.equal(capLength('Short.', 100, 'R.'), 'Short.')
+  assert.equal(capLength('One. Two. Three. Four.', 14, 'R.'), 'One. Two. R.')
+  assert.equal(capLength('nopunctuation here at all', 20, 'R.'), 'nopunctuation R.')
+  assert.equal(capLength('abcdefghij', 4, 'R.'), 'a R.')
+})
+
 test('a failing claude says why; an empty answer is a failure', T, async () => {
   const s = setup({ FAKE_CLAUDE_MODE: 'fail' })
   try {
