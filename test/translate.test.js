@@ -533,6 +533,43 @@ test('a translator runs at most maxRuns claude processes at once; the rest wait 
   }
 })
 
+test('an abort that lands between a slot being freed and the waiting run resuming spawns nothing', T, async () => {
+  // A child the test ends by hand: its exit frees the one slot, and the waiting run's reply is aborted in the same
+  // tick, before the run's await resumes.
+  const spawned = []
+  const spawn = (argv) => {
+    const c = { argv, exit: null, onData() {}, onStderr() {}, onExit(f) { c.exit = f }, write() {}, end() {}, kill() { c.killed = true; setImmediate(() => c.exit && c.exit({ code: null, signal: 'SIGTERM' })) } }
+    spawned.push(c)
+    return c
+  }
+  const tr = createTranslator({ spawn, cwd: os.tmpdir(), bin: FAKE, maxRuns: 1 })
+  const first = tr.translateStream('First one.', { ...PICK, checked: true })
+  await new Promise((r) => setImmediate(r))
+  assert.equal(spawned.length, 1)
+  for (const start of [
+    (signal) => tr.translateStream('Second one.', { ...PICK, checked: true, signal }),
+    (signal) => tr.fixWords('Это Mac.', { to: 'ru', model: 'haiku', effort: 'default', signal }),
+  ]) {
+    const ctl = new AbortController()
+    const waiting = start(ctl.signal)
+    await new Promise((r) => setImmediate(r))
+    assert.deepEqual(tr.slots(), { live: 1, queued: 1 })
+    const holder = spawned.at(-1)
+    holder.exit({ code: 0, signal: null })
+    ctl.abort()
+    const r = await waiting
+    assert.equal(r.ok, false)
+    assert.equal(r.reason, 'cancelled')
+    assert.equal(spawned.at(-1), holder, 'nothing spawned after the abort')
+    assert.deepEqual(tr.slots(), { live: 0, queued: 0 }, 'the slot is free again')
+    // Hold the slot again for the next case.
+    tr.translateStream('Holder.', { ...PICK, checked: true })
+    await new Promise((r) => setImmediate(r))
+  }
+  spawned.at(-1).exit({ code: 0, signal: null })
+  await first
+})
+
 test('the reminder after the fence: for a voice that reads only its own script, in its own terms; none for the others', () => {
   const { REMINDERS, stdinFor, unreadableIn } = require('../lib/translate')
   assert.match(REMINDERS.ru, /^Translate the text above into Russian, all of it\. .* in Cyrillic as a Russian speaker would say it, .* every number in Russian words\.$/)
