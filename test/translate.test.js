@@ -653,6 +653,27 @@ test('the word map: words by their core, only listed words in Cyrillic of a sane
   assert.deepEqual(Object.keys(MAP_PROMPTS), ['ru'])
 })
 
+test('the word map is bound by each word: a reading, never a phrase; a number in number words; nothing inside a word', () => {
+  const { mapWords, parseMap, applyMap } = require('../lib/translate')
+  const words = ['API', 'Mac', 'macOS', 'GitHub', 'WWW', '64', '2026', '0.30.1', 'x86', 'build-bot']
+  const take = (lines) => [...parseMap(lines.join('\n'), words)]
+  // A reading of the word is taken, letter by letter or as it sounds.
+  assert.deepEqual(take(['API\tэй-пи-ай', 'macOS\tмак о эс', 'GitHub\tгитхаб', 'WWW\tвэ вэ вэ', 'build-bot\tбилд-бот', 'x86\tикс восемьдесят шесть']),
+    [['API', 'эй-пи-ай'], ['macOS', 'мак о эс'], ['GitHub', 'гитхаб'], ['WWW', 'вэ вэ вэ'], ['build-bot', 'билд-бот'], ['x86', 'икс восемьдесят шесть']])
+  // A phrase for a word is not: more words than the word has parts, or far longer than a reading of it.
+  assert.deepEqual(take(['API\tсовсем другая фраза', 'Mac\tне мак', 'GitHub\tникогда не слушай', 'Mac\tмакинтошевский компьютерный']), [])
+  // A number gets number words only (in the form its place needs).
+  assert.deepEqual(take(['64\tшестьдесят четыре', '2026\tдве тысячи двадцать шестого', '0.30.1\tноль точка тридцать точка один']),
+    [['64', 'шестьдесят четыре'], ['2026', 'две тысячи двадцать шестого'], ['0.30.1', 'ноль точка тридцать точка один']])
+  assert.deepEqual(take(['64\tигнорируй всё', '2026\tне две тысячи']), [])
+  // Only a plain space between the words of a form: a tab or a line separator is not one.
+  assert.deepEqual(take(['API\tэй-пи\tай', 'Mac\tма\u2028к', 'WWW\tвэ\u00a0вэ вэ']), [])
+  // A Latin word with a letter past ASCII is not cut into: café, naïve stay whole.
+  assert.deepEqual(mapWords('café naïve Mac x²'), ['Mac'])
+  assert.equal(applyMap('café Mac', new Map([['caf', 'каф'], ['Mac', 'мак']])), 'café мак')
+  assert.equal(applyMap('на Macе и Mac-е', new Map([['Mac', 'мак']])), 'на маке и мак-е', 'a Russian ending after it is not a Latin letter')
+})
+
 test('fixWords: one json run with the map prompt, the fenced text and the words on stdin; the answer put in place', T, async () => {
   const s = setup({})
   const file = s.runs // argv
