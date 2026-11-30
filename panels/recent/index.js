@@ -50,7 +50,7 @@
     clearTimeout(msgTimer)
     if (text) msgTimer = setTimeout(() => ($('msg').textContent = page.m && page.m.testMode ? TEST_MODE : ''), 8000)
   }
-  const TEST_MODE = 'Test mode: BRONOS_SPEAK_TEST is set.'
+  const TEST_MODE = 'Test mode: pieces are recorded, not played.'
 
   // ---- the now-playing card: drawn once per item, then patched in place as progress comes ----
 

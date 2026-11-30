@@ -14,7 +14,7 @@ const VOICES = { en: [{ id: 'af_heart', label: 'Heart (US, female)' }, { id: 'bm
 const waiting = (tabId, on = true) => ({ tabId, status: 'waiting', toggles: on ? ['speak'] : [] })
 const working = (tabId, on = true) => ({ tabId, status: 'working', toggles: on ? ['speak'] : [] })
 
-function setup({ runtime = {}, ctx: ctxOpts = {}, env, translatorOptions, createAnnouncer, sessions, hostEnv = {} } = {}) {
+function setup({ runtime = {}, ctx: ctxOpts = {}, env, translatorOptions, createAnnouncer, sessions } = {}) {
   const f = fakeCtx({ sessions: sessions || [waiting('a'), waiting('b')], ...ctxOpts })
   const rt = stubRuntime(runtime)
   const procs = processes({ FAKE_CLAUDE_MODE: 'ok', ...(env || {}) })
@@ -25,8 +25,7 @@ function setup({ runtime = {}, ctx: ctxOpts = {}, env, translatorOptions, create
     createAnnouncer: createAnnouncer || (() => ({ dispose() {} })),
     voices: VOICES,
     spawn,
-    env: hostEnv,
-    translatorOptions: hostEnv.BRONOS_SPEAK_TEST_CLAUDE ? translatorOptions : { bin: FAKE, ...(translatorOptions || {}) },
+    translatorOptions: { bin: FAKE, ...(translatorOptions || {}) },
   })
   const done = () => (speak.dispose(), procs.killAll())
   return { f, rt, speak, spawned, done }
@@ -461,22 +460,27 @@ test('ccc speak status --json', T, async () => {
   }
 })
 
-test('the test claude seam is honoured only with BRONOS_SPEAK_TEST=1, and test mode is said', T, async () => {
-  const s = setup({ runtime: { voices: { en: true, ru: true } }, hostEnv: { BRONOS_SPEAK_TEST: '1', BRONOS_SPEAK_TEST_CLAUDE: FAKE } })
+test("test mode is the runtime's: status, --json and the page say so only when its state does", T, async () => {
+  const s = setup({ runtime: { testMode: true } })
   try {
-    await saveSettings(s.f, { translate: { to: 'ru', model: 'haiku', effort: 'default' } })
-    s.f.reply(reply('a', 'Hello.'))
-    await until(() => s.rt.says().length === 1)
-    assert.equal(s.rt.says()[0].text, 'RU(Hello.)')
-    assert.equal(s.spawned[0][0], FAKE)
     assert.match((await s.f.ccc(['status'])).stdout, /TEST MODE/)
+    assert.equal(JSON.parse((await s.f.ccc(['status', '--json'])).stdout).testMode, true)
+    const page = s.f.openPage()
+    page.send({ type: 'ready' })
+    await until(() => page.posted.some((m) => m.type === 'state'))
+    assert.equal(page.posted.find((m) => m.type === 'state').testMode, true)
   } finally {
     s.done()
   }
-  const off = setup({ hostEnv: { BRONOS_SPEAK_TEST_CLAUDE: FAKE } })
+  const off = setup()
   try {
     assert.doesNotMatch((await off.f.ccc(['status'])).stdout, /TEST MODE/)
   } finally {
     off.done()
   }
+})
+
+test('no environment variable reaches the host: a claude named in BRONOS_SPEAK_TEST_CLAUDE is never run', T, () => {
+  const src = require('node:fs').readFileSync(path.join(__dirname, '..', 'host.js'), 'utf8')
+  assert.doesNotMatch(src, /process\.env|BRONOS_SPEAK_TEST/)
 })

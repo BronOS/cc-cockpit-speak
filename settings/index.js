@@ -213,7 +213,7 @@ function render() {
   if (page.fatal) return main.replaceChildren(el('p', { class: 'cc-empty', text: page.fatal }))
   const st = page.st
   if (!st) return main.replaceChildren(el('p', { class: 'muted', text: 'Loading…' }))
-  if (st.testMode) err.append(el('div', { class: 'cc-error-line', text: 'Test mode: BRONOS_SPEAK_TEST is set (a test claude or player is in use).' }))
+  if (st.testMode) err.append(el('div', { class: 'cc-error-line', text: 'Test mode: pieces are recorded, not played (test-mode.json in Speak’s data folder).' }))
   if (st.serverMode) return main.replaceChildren(el('p', { class: 'cc-empty', text: 'Speak works in the desktop app only: in server mode the speakers would be the server\'s.' }))
   const d = page.draft
   main.replaceChildren(

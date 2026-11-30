@@ -66,6 +66,9 @@ function fakeCtx({ serverMode = false, sessions = [], groups = null, noToggles =
     /** A message from the panel's page in a view ('desktop' or 'web:<n>'). */
     panel: (m, view = 'desktop') => L.panel.forEach(([id, l]) => l(m, { view, access: 'owner' })),
     panelAction: (actionId) => L.action.forEach(([id, l]) => l(actionId, { view: 'desktop', access: 'owner' })),
+    /** The same, from a given { view, access } (a guest's view). */
+    panelFrom: (m, from) => L.panel.forEach(([id, l]) => l(m, from)),
+    panelActionFrom: (actionId, from) => L.action.forEach(([id, l]) => l(actionId, from)),
     /** The last state message the panel got (to every view). */
     panelState: () => {
       const s = panelPosts.filter((p) => p.m && p.m.type === 'state' && !p.view)

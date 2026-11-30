@@ -111,6 +111,8 @@ cent and takes 3 to 8 seconds.
 ## Known limitations
 
 - **Desktop only.** A server-mode cockpit says nothing, because the speakers would be the server's.
+- **Yours only.** Speak is never shown to guests: its panel answers only your own views, since it holds every
+  project's replies and mail and Repeat plays on your speakers.
 - **Play in a browser view.** Play on the settings page, used in your own browser view of a desktop cockpit, plays on
   the desktop computer.
 - **Closing the voice's window.** When the window that started the voice process closes, the sound stops; the next
@@ -131,8 +133,9 @@ cent and takes 3 to 8 seconds.
 ## Development
 
 `npm test` runs the plugin's tests (`node --test test/`); the worker's own tests are `npm run test:worker`
-(`python3 -m unittest discover -s worker`: Python 3.10+, a fake voice, no sound). For checks against the real app, `BRONOS_SPEAK_TEST=1` turns on two seams in
-the app's environment. `BRONOS_SPEAK_TEST_CLAUDE=<absolute path>` replaces the `claude` that translations run.
-`BRONOS_SPEAK_TEST_PLAYER=<dir>` makes the runtime write each piece as a WAV file instead of playing it. While either
-seam is on, `ccc speak status` and the settings page say "test mode". The tests use a fake `claude` (`test/fixtures/fake-claude`) and a stand-in for
+(`python3 -m unittest discover -s worker`: Python 3.10+, a fake voice, no sound). For checks against the real app, a
+file `test-mode.json` in Speak's data folder (`<cockpit data>/plugin-data/_app/bronos.speak/`) holding
+`{ "recorder": true }` makes the voice process write each piece as a WAV under `test-recordings/` there instead of
+playing it. While it is on, `ccc speak status`, the settings page and the panel say "test mode". There is no switch
+for the `claude` a translation runs: the real app always runs the real one. The tests use a fake `claude` (`test/fixtures/fake-claude`) and a stand-in for
 the voice runtime, and make no sound.
