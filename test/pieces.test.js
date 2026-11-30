@@ -82,6 +82,18 @@ test('the split: the first paragraph alone, short ones joined up to 300, then gr
   assert.ok(w.slice(1).every((x) => x.length <= PIECE_MAX && x.split(/\s+/).every((y) => y === 'word' || y === 'end.')))
 })
 
+test('the split: a line starting with a lowercase letter goes with the line before it, never starts a piece', () => {
+  const lead = para(0, 200)
+  const list = ['Three things changed:', 'the parser keeps its place;', 'the voice waits;', 'и ещё одно.']
+  const p = splitReply([lead, para(1, 380), ...list, para(2, 300)].join('\n'))
+  assert.equal(p[0], lead)
+  assert.ok(p.some((x) => x.includes(list.join('\n'))), p.join(' | '))
+  assert.ok(p.every((x) => !/^\p{Ll}/u.test(x)))
+  // A long lead-in with its items is not cut at its sentences.
+  const long = para(5, 450) + '\n' + 'then more words follow here. '.repeat(4).trim()
+  assert.ok(splitReply(lead + '\n' + long).includes(long))
+})
+
 // ---- the order, the slots, one help check ----
 
 test('pieces run in parallel but are handed over in source order; one --help check per reply', T, async () => {
