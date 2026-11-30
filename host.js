@@ -460,7 +460,8 @@ function createSpeak(ctx, deps = {}) {
     updateUnavailable(st)
     pushState()
     // Nothing plays once the voices or the worker are gone: no playing: false may come for the item on the card.
-    if (nowPlaying && (!st || st.phase !== 'ready' || st.worker === 'down')) {
+    // (A worker that died goes to 'starting' while the runtime restarts it, so anything but 'up' clears the card.)
+    if (nowPlaying && (!st || st.phase !== 'ready' || (typeof st.worker === 'string' && st.worker !== 'up'))) {
       nowPlaying = null
       pushNow()
     }

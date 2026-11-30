@@ -31,13 +31,31 @@ it is.
 ## Install
 
 1. Install Speak from the marketplace and enable it in your projects.
-2. Open **Settings › Plugins › Speak** and click **Install**. Speak downloads uv (pinned and checksummed). uv installs a
-   private Python 3.12 and the voice packages into Speak's own folder, then the models, each checked by SHA-256. This
-   takes about 0.5 GB for English, and **Install Russian** adds about 1.0 GB. Nothing goes into your system, and no
-   admin rights are needed. **Remove all** deletes everything the install made.
+2. Open **Settings › Plugins › Speak** and click **Install** (about 0.5 GB for English; **Install Russian** adds about
+   1 GB). Nothing goes into your system, and no admin rights are needed. **Remove all** deletes everything the install
+   made. What gets installed is listed below.
 3. Pick a voice and listen to it with **Play**, set the speed, then switch a tab on from its menu.
 
 Until the voices are installed, the tab menu's switch is greyed out with the reason.
+
+## Voices and what gets installed
+
+Everything runs on this computer. Install puts all of it in the plugin's own folder
+(`<cockpit data>/plugin-data/_app/bronos.speak/runtime`), nothing in the system:
+
+- uv 0.13.10 (the installer), a private Python 3.12.16, and the voice packages, each pinned by version and SHA-256
+  (`worker/requirements-*.txt`, made from the `.in` files beside them; `lib/pins.js` says how and from where);
+- English: Kokoro v1.0 (Apache 2.0), about 0.5 GB; Russian: Silero v5_ru on PyTorch (CPU build on Linux), about
+  1 GB more. Silero's licence is CC BY-NC 4.0: free for personal, non-commercial use.
+
+Remove deletes all of it. Every model file is checked by SHA-256 while it downloads; a mismatch stops the install
+and names the file.
+
+One voice process serves every window, so windows never talk over each other. It runs while the window that started
+it is open; when that window closes, what was being read stops, and the next window starts a new one.
+
+onnxruntime's telemetry is switched off (`ORT_DISABLE_TELEMETRY`); nothing is sent or written outside the plugin's
+folder.
 
 ## Settings
 
@@ -84,11 +102,11 @@ cent and takes 3 to 8 seconds.
 
 ## Platforms
 
-- Built and tested on macOS on Apple silicon and Linux x64 desktops.
-- The Windows code is written but untested: cc-cockpit has no Windows build yet.
+- Supported: macOS 14+ on Apple silicon and Linux x64 (glibc 2.28+) desktops.
+- The Windows path is written but untested: cc-cockpit has no Windows build yet.
 - Other computers, an Intel Mac among them, show "not supported on this computer" and install nothing.
-- Sound plays through the system's own player: `afplay` on macOS, `paplay` or else `aplay` on Linux. If neither is
-  found on Linux, the page names the package to install.
+- Sound plays through the system's own player: `afplay` on macOS; on Linux `paplay` (pulseaudio-utils), else `aplay`
+  (alsa-utils). When neither is there, the settings page says which package to install.
 
 ## Known limitations
 
@@ -98,6 +116,11 @@ cent and takes 3 to 8 seconds.
 - **Closing the voice's window.** When the window that started the voice process closes, the sound stops; the next
   window starts the voice again.
 - **Very large replies.** A reply whose Stop payload is over 1 MiB reaches the plugin as nothing, and is not read.
+- **Russian words with translation off.** The English voice cannot read Cyrillic, so with translation off a Russian
+  name or subject (in a reply, a mail or a meeting) is said as "the Russian words". Switch translation to Russian to
+  hear it.
+- **Proxies.** The install's downloads ignore an HTTPS proxy.
+- **Windows (untested).** A sentence already handed to the player may finish after its window closes.
 
 ## Licences
 
@@ -107,7 +130,8 @@ cent and takes 3 to 8 seconds.
 
 ## Development
 
-`npm test` runs `node --test test/`. For checks against the real app, `BRONOS_SPEAK_TEST=1` turns on two seams in
+`npm test` runs the plugin's tests (`node --test test/`); the worker's own tests are `npm run test:worker`
+(`python3 -m unittest discover -s worker`: Python 3.10+, a fake voice, no sound). For checks against the real app, `BRONOS_SPEAK_TEST=1` turns on two seams in
 the app's environment. `BRONOS_SPEAK_TEST_CLAUDE=<absolute path>` replaces the `claude` that translations run.
 `BRONOS_SPEAK_TEST_PLAYER=<dir>` makes the runtime write each piece as a WAV file instead of playing it. While either
 seam is on, `ccc speak status` and the settings page say "test mode". The tests use a fake `claude` (`test/fixtures/fake-claude`) and a stand-in for

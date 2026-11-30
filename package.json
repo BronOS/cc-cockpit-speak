@@ -5,6 +5,7 @@
   "description": "cc-cockpit plugin: Claude's replies, new Inbox items and upcoming meetings read aloud",
   "license": "MIT",
   "scripts": {
-    "test": "node --test test/"
+    "test": "node --test test/",
+    "test:worker": "python3 -m unittest discover -s worker"
   }
 }
