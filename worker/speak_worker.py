@@ -69,7 +69,7 @@ RU_RATES = ((0.85, "x-slow"), (0.95, "slow"), (1.1, "medium"), (1.3, "fast"))
 
 def chunks(paragraphs, size=320):
     """Pieces for the voice: the first sentence alone so speech starts within about a second, then up to size chars."""
-    sentences = [x for p in paragraphs for x in re.split(r"(?<=[.!?])\s+", p) if x.strip()]
+    sentences = [b for p in paragraphs for x in re.split(r"(?<=[.!?])\s+", p) if x.strip() for b in bounded(x, size)]
     if not sentences:
         return []
     out, cur = [sentences[0]], ""
@@ -82,6 +82,28 @@ def chunks(paragraphs, size=320):
     if cur:
         out.append(cur)
     return out
+
+
+def drain(fd, size=65536):
+    """Reads fd to its end, keeping nothing: stdin's end is the host gone. One read() of all of it once buffered
+    whatever came, and a stdin that never ends (/dev/zero) took the whole machine's memory."""
+    while os.read(fd, size):
+        pass
+
+
+def bounded(sentence, size):
+    """A sentence longer than size cut into parts of at most size chars, at the last space where there is one: a
+    text with no full stop is never handed to the voice whole (phonemes and audio grow with the piece)."""
+    out = []
+    while len(sentence) > size:
+        cut_at = sentence.rfind(" ", 0, size + 1)
+        if cut_at <= 0:
+            cut_at = size
+        out.append(sentence[:cut_at].strip())
+        sentence = sentence[cut_at:].strip()
+    if sentence:
+        out.append(sentence)
+    return [s for s in out if s]
 
 
 def pieces(text):
@@ -1087,7 +1109,7 @@ def main(argv=None):
 
     threading.Thread(target=acceptor, daemon=True).start()
     # The host closes our stdin when it goes (and a crashed host's pipe reaches EOF): then this worker goes too.
-    threading.Thread(target=lambda: (sys.stdin.buffer.read(), server.stopping.set()), daemon=True).start()
+    threading.Thread(target=lambda: (drain(sys.stdin.fileno()), server.stopping.set()), daemon=True).start()
     try:
         print(json.dumps({"op": "listening", "protocol": PROTOCOL, "pid": os.getpid()}), flush=True)
     except OSError:
