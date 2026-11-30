@@ -135,16 +135,18 @@ the call fails the sentence is said as it was, and the voice skips what it canno
 - **At most four translations run at once** in a window, replies, word maps and announcements together; more wait
   their turn, first come, first served. A newer reply from the tab, its next turn, a stop, Pause all and `ccc speak
   stop` end every part of the reply, running or waiting.
-- **Before the first sentence:** if none comes within 30 seconds, or the head fails, the original text is said by the
-  English voice and the status says why.
+- **Before the first sentence:** if none is handed to the voice within 30 seconds of the reply's end (a wait for a
+  free run and the word map count), or the head fails, the original text is said by the English voice and the status
+  says why.
 - **After reading began:** a rest that fails is tried once more; failing again, the reading stops after the head. The
   reading also stops when the voice has said all it got and nothing new comes for a minute; a part still being
   written while the voice reads on is waited for (each part fails after 60 seconds with no new text). The status says
   why.
 - **Inbox items, meetings and Autopilot** are one sentence: translated whole, then said. One that fails or takes over
   30 seconds is said in English, with the reason in the status.
-- A translation that runs past three times the length of its source (for a reply, each part) is cut at a sentence
-  and ends with "the rest is on screen" in that language; the reply ends there.
+- A translation that runs past three times the length of its source (for a reply, each part, counted from at least
+  300 characters so a short head with a version in it is not cut) is cut at a sentence; the reply's last part, or a
+  translation said whole, then ends with "the rest is on screen" in that language.
 - The reply's row in Recent holds the whole translation, in order; Repeat says it again with no Claude call.
 
 Measured with Haiku into Russian on 2026-11-30: a short reply (about 100 characters) costs a few thousandths of a cent

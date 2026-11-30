@@ -570,6 +570,36 @@ test('an abort that lands between a slot being freed and the waiting run resumin
   await first
 })
 
+test('the first-sentence bound and the word map\'s bound count the wait for a slot', T, async () => {
+  const spawned = []
+  const spawn = (argv) => {
+    const c = { argv, exit: null, onData() {}, onStderr() {}, onExit(f) { c.exit = f }, write() {}, end() {}, kill() { setImmediate(() => c.exit && c.exit({ code: null, signal: 'SIGTERM' })) } }
+    spawned.push(c)
+    return c
+  }
+  const tr = createTranslator({ spawn, cwd: os.tmpdir(), bin: FAKE, maxRuns: 1, mapMs: 300 })
+  const holder = new AbortController()
+  const held = tr.translateStream('Holder.', { ...PICK, checked: true, firstSentenceMs: 0, signal: holder.signal })
+  await new Promise((r) => setImmediate(r))
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  const late = (p) => Promise.race([p, sleep(2000).then(() => ({ ok: 'still waiting' }))])
+  try {
+    let t0 = Date.now()
+    const s = await late(tr.translateStream('Second one.', { ...PICK, checked: true, firstSentenceMs: 300 }))
+    assert.deepEqual([s.ok, s.reason], [false, 'no translated sentence within 0.3 s'])
+    assert.ok(Date.now() - t0 < 1000)
+    t0 = Date.now()
+    const m = await late(tr.fixWords('Это Mac.', { to: 'ru', model: 'haiku', effort: 'default' }))
+    assert.deepEqual([m.ok, m.reason], [false, 'the word map took over 0.3 s'])
+    assert.ok(Date.now() - t0 < 1000)
+    assert.equal(spawned.length, 1, 'neither started')
+    assert.deepEqual(tr.slots(), { live: 1, queued: 0 })
+  } finally {
+    holder.abort()
+    await held
+  }
+})
+
 test('the reminder after the fence: for a voice that reads only its own script, in its own terms; none for the others', () => {
   const { REMINDERS, stdinFor, unreadableIn } = require('../lib/translate')
   assert.match(REMINDERS.ru, /^Translate the text above into Russian, all of it\. .* in Cyrillic as a Russian speaker would say it, .* every number in Russian words\.$/)

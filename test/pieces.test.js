@@ -354,6 +354,24 @@ test('a piece with no text for its idle bound fails, from its own start (and is 
   }
 })
 
+test('the first-speech clock counts from the reply\'s start: a wait for a slot is inside it', T, async () => {
+  const s = setup({ FAKE_CLAUDE_HANG_ON: 'Holder starts' }, { maxRuns: 1, idleMs: 3000 })
+  try {
+    const holder = s.run('Holder starts.')
+    while (!s.runs().length) await sleep(10)
+    const t0 = Date.now()
+    const { got, job } = s.run('Alpha one.', { firstSentenceMs: 400 })
+    const r = await Promise.race([job.done, sleep(2500).then(() => ({ ok: 'still waiting' }))])
+    assert.deepEqual([r.ok, r.said], [false, false])
+    assert.match(r.reason, /^no translated sentence within 0\.4 s/)
+    assert.ok(Date.now() - t0 < 1500, String(Date.now() - t0))
+    assert.deepEqual(got, [])
+    void holder
+  } finally {
+    s.done()
+  }
+})
+
 // ---- a voice that reads only its own script: the reminder and the fix step ----
 
 const LATIN = /[A-Za-z0-9]/
@@ -459,6 +477,21 @@ test('without a fix step every sentence goes over as it comes, Latin or not', T,
     const r = await job.done
     assert.deepEqual([r.ok, r.fixes], [true, 0])
     assert.deepEqual(got, ['РУ(Алпха оне.', 'Бета Mac тво.)'])
+  } finally {
+    s.done()
+  }
+})
+
+test('a first sentence kept back for the fix step does not stop the first-speech clock', T, async () => {
+  const s = setup()
+  const f = fixer('hang')
+  try {
+    const { got, job } = s.run('{Mac} one. Beta two.', { ...RU, fix: f.fix, firstSentenceMs: 400 })
+    const r = await Promise.race([job.done, sleep(2500).then(() => ({ ok: 'still waiting' }))])
+    assert.deepEqual([r.ok, r.said], [false, false])
+    assert.match(r.reason, /^no translated sentence within 0\.4 s/)
+    assert.deepEqual(got, [])
+    assert.equal(f.calls[0].signal.aborted, true, 'the fix call is aborted with the reply')
   } finally {
     s.done()
   }
