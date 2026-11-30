@@ -58,8 +58,8 @@ CANCELLED = object()  # the item was stopped while its piece was being made
 LOAD_TIMEOUT = 180  # seconds for a voice to load; past it the item fails and the queue goes on
 SYNTH_TIMEOUT = 60  # seconds for one piece to be made
 # Seconds an open (streamed) item, its voice starved, waits for its host's next text before it ends itself: a host
-# that hung. Longer than the host's own stall (lib/pieces.js STARVED_MS, 20 s), which ends a slow translation first.
-STREAM_IDLE = 30
+# that hung. Longer than the host's own stall (lib/pieces.js STARVED_MS, 60 s), which ends a slow translation first.
+STREAM_IDLE = 90
 ENDED = object()  # an open item has no more text: its host ended it, went, or went quiet
 RECENT_MAX = 20  # the Recent panel's list: in this process's memory only, never on disk or in the log
 RECENT_TEXT = 20000  # characters of each row's text sent to the hosts

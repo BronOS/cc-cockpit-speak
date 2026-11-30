@@ -138,7 +138,7 @@ the call fails the sentence is said as it was, and the voice skips what it canno
 - **Before the first sentence:** if none comes within 30 seconds, or the head fails, the original text is said by the
   English voice and the status says why.
 - **After reading began:** a rest that fails is tried once more; failing again, the reading stops after the head. The
-  reading also stops when the voice has said all it got and nothing new comes for 20 seconds; a part still being
+  reading also stops when the voice has said all it got and nothing new comes for a minute; a part still being
   written while the voice reads on is waited for (each part fails after 60 seconds with no new text). The status says
   why.
 - **Inbox items, meetings and Autopilot** are one sentence: translated whole, then said. One that fails or takes over
