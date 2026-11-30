@@ -2,17 +2,29 @@
 // A fake plugin ctx with the parts Speak uses: appStorage, sessions (onReply, onChange, list), tabToggles,
 // settingsPage, cli, services, log. The test drives it: reply(), sessions(), markerClick(), openPage(), ccc().
 
-function fakeCtx({ serverMode = false, sessions = [], groups = null, noToggles = false } = {}) {
+function fakeCtx({ serverMode = false, sessions = [], groups = null, noToggles = false, appDataDir, projectDir = '/Users/someone/Projects/cc-cockpit', noPanels = false } = {}) {
   const store = new Map()
-  const L = { reply: [], change: [], marker: [], page: [] }
+  const L = { reply: [], change: [], marker: [], page: [], panel: [], action: [] }
+  const panelPosts = []
+  const headers = []
   const busy = []
   const unavailable = []
   const logs = []
   let cli = null
   const ctx = {
     pluginId: 'bronos.speak',
-    appDataDir: require('node:os').tmpdir(),
+    appDataDir: appDataDir || require('node:os').tmpdir(),
+    projectDir,
     serverMode,
+    panels: noPanels
+      ? undefined
+      : {
+          post: (id, m, o) => void panelPosts.push({ id, m: structuredClone(m), view: o && o.view }),
+          onMessage: (id, l) => (L.panel.push([id, l]), () => {}),
+          header: (id, h) => void headers.push({ id, h: structuredClone(h) }),
+          onAction: (id, l) => (L.action.push([id, l]), () => {}),
+          show: () => {},
+        },
     log: { info: (m) => logs.push(['info', m]), warn: (m) => logs.push(['warn', m]), error: (m) => logs.push(['error', m]) },
     appStorage: {
       get: async (k) => (store.has(k) ? structuredClone(store.get(k)) : undefined),
@@ -49,6 +61,16 @@ function fakeCtx({ serverMode = false, sessions = [], groups = null, noToggles =
     busy,
     unavailable,
     logs,
+    panelPosts,
+    headers,
+    /** A message from the panel's page in a view ('desktop' or 'web:<n>'). */
+    panel: (m, view = 'desktop') => L.panel.forEach(([id, l]) => l(m, { view, access: 'owner' })),
+    panelAction: (actionId) => L.action.forEach(([id, l]) => l(actionId, { view: 'desktop', access: 'owner' })),
+    /** The last state message the panel got (to every view). */
+    panelState: () => {
+      const s = panelPosts.filter((p) => p.m && p.m.type === 'state' && !p.view)
+      return s.length ? s[s.length - 1].m : null
+    },
     reply: (r) => L.reply.forEach((l) => l(r)),
     sessions: (list) => L.change.forEach((l) => l(list)),
     markerClick: (e) => L.marker.forEach((l) => l(e)),

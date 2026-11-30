@@ -1,0 +1,266 @@
+'use strict'
+// The Recent panel through the host: labels on each say, the runtime's list and playing events forwarded to the
+// panel in every window, Repeat and Stop checked against what the runtime listed, Pause all in the panel's header,
+// server mode, and the texts kept in memory only.
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { createSpeak } = require('../host')
+const SET = require('../lib/settings')
+const { fakeCtx, settle, until } = require('./helpers/fake-ctx')
+const { stubRuntime } = require('./helpers/stub-runtime')
+const { processes } = require('./helpers/processes')
+
+const T = { timeout: 10000 }
+const FAKE = path.join(__dirname, 'fixtures', 'fake-claude')
+const VOICES = { en: [{ id: 'af_heart', label: 'Heart (US, female)' }], ru: [{ id: 'xenia', label: 'Xenia (female)' }] }
+const tab = (tabId, extra = {}) => ({ tabId, status: 'waiting', toggles: ['speak'], ...extra })
+const reply = (tabId, text) => ({ tabId, sessionId: 's-' + tabId, toggle: 'speak', text, truncated: false })
+
+function windowOf(rt, { ctx = {}, procs, spawned = [] } = {}) {
+  const f = fakeCtx({ sessions: [tab('a', { name: 'speak-team' })], ...ctx })
+  const spawn = procs ? (argv, o) => (spawned.push(argv), procs.spawn(argv, o)) : undefined
+  const speak = createSpeak(f.ctx, {
+    createRuntime: rt.createRuntime,
+    createAnnouncer: () => ({ dispose() {} }),
+    voices: VOICES,
+    env: {},
+    ...(spawn ? { spawn, translatorOptions: { bin: FAKE } } : {}),
+  })
+  return { f, speak, spawned }
+}
+
+test('a reply names its project and tab; an announcement is its sentence', T, async () => {
+  const rt = stubRuntime()
+  const w = windowOf(rt)
+  try {
+    await settle()
+    w.f.reply(reply('a', 'All done.'))
+    w.speak.sayAnnouncement({ key: 'cal:1', kind: 'calendar', text: 'Standup in 2 minutes.' })
+    await until(() => rt.says().length === 2)
+    const byKind = Object.fromEntries(rt.says().map((s) => [s.kind, s.label]))
+    assert.equal(byKind.reply, 'Reply · cc-cockpit / speak-team')
+    assert.equal(byKind.calendar, 'Standup in 2 minutes.')
+  } finally {
+    w.speak.dispose()
+  }
+})
+
+test('a reply, a mail and a meeting said in two windows show in both panels, newest first', T, async () => {
+  const rt = stubRuntime({}, { keepRecent: true })
+  const one = windowOf(rt)
+  const two = windowOf(rt, { ctx: { projectDir: '/work/clarip', sessions: [tab('b', { title: 'www' })] } })
+  try {
+    await settle()
+    one.f.reply(reply('a', 'The build has started.'))
+    await until(() => rt.says().length === 1)
+    two.speak.sayAnnouncement({ key: 'inbox:1', kind: 'inbox', text: 'Mail from Anna Petrova: the contract is signed.' })
+    await until(() => rt.says().length === 2)
+    two.f.reply(reply('b', 'The migration is ready.'))
+    await until(() => rt.says().length === 3)
+    one.speak.sayAnnouncement({ key: 'cal:1', kind: 'calendar', text: 'Standup in 2 minutes.' })
+    await until(() => rt.says().length === 4)
+    const want = ['Standup in 2 minutes.', 'Reply · clarip / www', 'Mail from Anna Petrova: the contract is signed.', 'Reply · cc-cockpit / speak-team']
+    for (const w of [one, two]) {
+      const st = w.f.panelState()
+      assert.deepEqual(st.recent.map((x) => x.label), want)
+      assert.deepEqual(st.recent.map((x) => x.kind), ['calendar', 'reply', 'inbox', 'reply'])
+    }
+  } finally {
+    one.speak.dispose()
+    two.speak.dispose()
+  }
+})
+
+test('a panel that connects later gets the list the runtime already has, answered to its own view', T, async () => {
+  const rt = stubRuntime({}, { keepRecent: true })
+  const one = windowOf(rt)
+  try {
+    await settle()
+    one.f.reply(reply('a', 'First.'))
+    await until(() => rt.says().length === 1)
+    const two = windowOf(rt)
+    await settle()
+    two.f.panel({ type: 'ready' }, 'web:3')
+    await until(() => two.f.panelPosts.some((p) => p.view === 'web:3'))
+    const answer = two.f.panelPosts.find((p) => p.view === 'web:3').m
+    assert.equal(answer.type, 'state')
+    assert.equal(answer.recent.length, 1)
+    assert.equal(answer.recent[0].text, 'First.')
+    two.speak.dispose()
+  } finally {
+    one.speak.dispose()
+  }
+})
+
+test('Repeat on a translated reply asks the runtime to repeat it: no new claude run', T, async () => {
+  const rt = stubRuntime({ voices: { en: true, ru: true } }, { keepRecent: true })
+  const procs = processes({ FAKE_CLAUDE_MODE: 'ok' })
+  const w = windowOf(rt, { procs })
+  try {
+    await w.f.ctx.appStorage.set(SET.KEY, { ...SET.defaults(), translate: { to: 'ru', model: 'haiku', effort: 'default' } })
+    await settle()
+    w.f.reply(reply('a', 'The build has started.'))
+    await until(() => rt.says().length === 1)
+    const runs = () => w.spawned.filter((a) => a.includes('-p')).length
+    assert.equal(runs(), 1)
+    assert.equal(rt.says()[0].lang, 'ru')
+    const id = w.f.panelState().recent[0].id
+    w.f.panel({ type: 'repeat', id })
+    await until(() => w.f.panelPosts.some((p) => p.m.type === 'repeated'))
+    assert.deepEqual(rt.repeats(), [id])
+    assert.equal(runs(), 1, 'a repeat runs no claude')
+    assert.equal(rt.says().length, 1, 'and is not a new say')
+  } finally {
+    w.speak.dispose()
+    procs.killAll()
+  }
+})
+
+test('Repeat and Stop take only an id the runtime listed or is playing', T, async () => {
+  const rt = stubRuntime({}, { keepRecent: true })
+  const w = windowOf(rt)
+  try {
+    await settle()
+    w.f.reply(reply('a', 'Hello.'))
+    await until(() => rt.says().length === 1)
+    for (const m of [{ type: 'repeat', id: 'nope' }, { type: 'repeat' }, { type: 'repeat', id: 7 }, { type: 'stop', id: 'nope' }, { type: 'stop', id: { $: 1 } }, 'repeat', null, { type: 'evil' }]) {
+      w.f.panel(m)
+    }
+    await settle(20)
+    assert.deepEqual(rt.repeats(), [])
+    assert.deepEqual(rt.stops(), [])
+    assert.equal(w.f.panelPosts.filter((p) => p.m.type === 'refused').length, 8)
+  } finally {
+    w.speak.dispose()
+  }
+})
+
+test("Stop on the card stops that item only, even when it plays from another window's tab", T, async () => {
+  const rt = stubRuntime({}, { keepRecent: true })
+  const w = windowOf(rt)
+  try {
+    await settle()
+    rt.playing({ id: 'p1', tabId: 'elsewhere', playing: true, piece: 2, pieces: 5, leftMs: 30000 })
+    let st = w.f.panelState()
+    assert.equal(st.now.id, 'p1')
+    assert.equal(st.now.piece, 2)
+    assert.equal(st.now.label, '', 'not listed yet: the card waits for the list')
+    assert.deepEqual(w.f.busy, [], 'no pulse for a tab of another window')
+    rt.emitRecent([{ id: 'p1', kind: 'inbox', label: 'Mail from Anna.', text: 'Mail from Anna.', lang: 'en', at: 1 }])
+    st = w.f.panelState()
+    assert.equal(st.now.label, 'Mail from Anna.')
+    assert.deepEqual(st.recent, [], 'the playing item is on the card, not in the list')
+    w.f.panel({ type: 'stop', id: 'p1' })
+    await settle()
+    assert.deepEqual(rt.stops(), [{ id: 'p1' }])
+    rt.playing({ id: 'p1', playing: false })
+    st = w.f.panelState()
+    assert.equal(st.now, null)
+    assert.equal(st.recent.length, 1)
+  } finally {
+    w.speak.dispose()
+  }
+})
+
+test("Pause all in the panel's header pauses everything and the icon turns to Resume", T, async () => {
+  const rt = stubRuntime()
+  const w = windowOf(rt)
+  try {
+    await settle()
+    assert.equal(w.f.headers.at(-1).h.actions[0].icon, 'icons/pause.svg')
+    w.f.panelAction('pause')
+    await until(() => w.f.headers.length === 2)
+    assert.equal((await w.f.ctx.appStorage.get(SET.KEY)).paused, true)
+    assert.deepEqual(rt.stops(), [{}])
+    assert.equal(w.f.headers.at(-1).h.actions[0].icon, 'icons/play.svg')
+    assert.equal(w.f.headers.at(-1).h.meta, 'paused')
+    assert.equal(w.f.panelState().paused, true)
+    w.f.panelAction('pause')
+    await until(() => w.f.headers.length === 3)
+    assert.equal((await w.f.ctx.appStorage.get(SET.KEY)).paused, false)
+    w.f.panelAction('other')
+    await settle()
+    assert.equal(w.f.headers.length, 3)
+  } finally {
+    w.speak.dispose()
+  }
+})
+
+test('server mode: the panel says Speak works in the desktop app only, and nothing starts', T, async () => {
+  const rt = stubRuntime()
+  const w = windowOf(rt, { ctx: { serverMode: true } })
+  try {
+    w.f.panel({ type: 'ready' })
+    await until(() => w.f.panelPosts.length > 0)
+    const st = w.f.panelPosts[0].m
+    assert.equal(st.serverMode, true)
+    assert.match(st.unavailable, /desktop app only/)
+    w.f.panel({ type: 'repeat', id: 'x' })
+    await settle()
+    assert.equal(w.f.panelPosts.at(-1).m.type, 'refused')
+    assert.deepEqual(rt.calls, [])
+    assert.deepEqual(w.f.headers, [])
+  } finally {
+    w.speak.dispose()
+  }
+})
+
+test('the runtime list is checked: at most 20, hidden characters dropped, bad items skipped', T, async () => {
+  const rt = stubRuntime()
+  const w = windowOf(rt)
+  try {
+    await settle()
+    const many = Array.from({ length: 25 }, (_, i) => ({ id: 'i' + i, kind: 'inbox', label: 'Mail ' + i + '\u{202E}x', text: 't', lang: 'en', at: i }))
+    rt.emitRecent([{ id: 'bad', kind: 'weird', text: 't' }, ...many])
+    const st = w.f.panelState()
+    assert.equal(st.recent.length, 20)
+    assert.equal(st.recent[0].label, 'Mail 0x')
+  } finally {
+    w.speak.dispose()
+  }
+})
+
+function filesUnder(dir) {
+  const out = []
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name)
+    if (e.isDirectory()) out.push(...filesUnder(p))
+    else out.push(p)
+  }
+  return out
+}
+
+test('what was said stays in memory: not in the log, appStorage, ccc speak status or a file', T, async () => {
+  const MARK = 'Quokka-Marker-7319'
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'speak-recent-'))
+  const rt = stubRuntime({}, { keepRecent: true })
+  const w = windowOf(rt, { ctx: { appDataDir: dir } })
+  try {
+    await settle()
+    w.f.reply(reply('a', 'The ' + MARK + ' is done.'))
+    w.speak.sayAnnouncement({ key: 'inbox:m', kind: 'inbox', text: 'Mail from ' + MARK + '.' })
+    await until(() => rt.says().length === 2)
+    rt.sayResults.push({ result: 'failed', reason: 'the player failed' })
+    w.f.reply(reply('a', 'Again ' + MARK + '.'))
+    await until(() => rt.says().length === 3)
+    await settle(10)
+    const id = w.f.panelState().recent[0].id
+    w.f.panel({ type: 'repeat', id })
+    await until(() => rt.repeats().length === 1)
+    assert.ok(JSON.stringify(w.f.panelState()).includes(MARK), 'the panel shows it (memory)')
+    const status = (await w.f.ccc([])).stdout + (await w.f.ccc(['status', '--json'])).stdout
+    const where = {
+      log: JSON.stringify(w.f.logs),
+      appStorage: JSON.stringify([...w.f.store]),
+      status,
+      files: filesUnder(dir).map((p) => fs.readFileSync(p, 'utf8')).join('\n'),
+    }
+    for (const [k, v] of Object.entries(where)) assert.ok(!v.includes(MARK), 'the text reached ' + k)
+  } finally {
+    w.speak.dispose()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

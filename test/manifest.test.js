@@ -28,3 +28,18 @@ test('the settings page is app-wide and exists; ccc speak is declared; inbox and
   assert.ok(m.contributes.cli[0].summary.length <= 200 && m.contributes.cli[0].usage.length <= 500)
   assert.deepEqual(m.services, { uses: { inbox: 1, calendar: 1 } })
 })
+
+test('the Speak panel: its page, icon and header icons exist, and its pages load the SDK by a relative URL', T, () => {
+  const p = m.contributes.panels
+  assert.equal(p.length, 1)
+  assert.equal(p[0].id, 'recent')
+  assert.equal(p[0].title, 'Speak')
+  assert.ok(['left', 'right', 'bottom'].includes(p[0].defaultZone))
+  for (const f of [p[0].entry, p[0].icon, 'icons/pause.svg', 'icons/play.svg']) assert.ok(fs.existsSync(path.join(root, f)), f)
+  for (const page of [p[0].entry, m.contributes.settings.page.entry]) {
+    const html = fs.readFileSync(path.join(root, page), 'utf8')
+    const depth = page.split('/').length - 1
+    assert.ok(html.includes('<script src="' + '../'.repeat(depth) + '__sdk/panel.js"></script>'), page)
+    assert.ok(!/(src|href)="\//.test(html), page + ': no root-absolute URL')
+  }
+})

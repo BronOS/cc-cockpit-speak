@@ -8,6 +8,15 @@
   "author": "Oleg Bronzov",
   "license": "MIT",
   "contributes": {
+    "panels": [
+      {
+        "id": "recent",
+        "title": "Speak",
+        "entry": "panels/recent/index.html",
+        "icon": "icons/speak.svg",
+        "defaultZone": "right"
+      }
+    ],
     "tabToggles": [
       {
         "id": "speak",
