@@ -72,7 +72,13 @@
     return m && m.now ? recent.filter((x) => x.id !== m.now.id) : recent
   }
 
-  const api = { KIND_NAMES, listed, timeText, snippet, rowView, leftText, cardView, notice }
+  /** The Go to tab button of an item: none for an announcement (or an app that cannot), disabled once the tab is gone. */
+  function gotoView(it) {
+    if (!it || (it.tab !== 'open' && it.tab !== 'closed')) return null
+    return it.tab === 'open' ? { disabled: false, title: 'Go to tab' } : { disabled: true, title: 'This tab is closed' }
+  }
+
+  const api = { KIND_NAMES, listed, gotoView, timeText, snippet, rowView, leftText, cardView, notice }
   if (typeof module === 'object' && module.exports) module.exports = api
   else root.SpeakRecent = api
 })(typeof globalThis !== 'undefined' ? globalThis : this)

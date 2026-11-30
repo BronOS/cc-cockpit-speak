@@ -78,6 +78,11 @@ or a meeting by its sentence.
   only; the next one in the queue plays.
 - **Repeat** on a row says it again exactly as it was said, on this computer's speakers. A translated reply is
   repeated in Russian with no new Claude call. Repeat works while Pause all is on: you asked for it.
+- **Go to tab** (the arrow, on the card and on each reply's row) selects the Claude tab the reply came from, in
+  whichever window it is, and brings that window to the front. The reading goes on; your next prompt there stops it,
+  as always. A tab closed since shows the arrow greyed out ("This tab is closed"). Inbox items and meetings have no
+  tab. To know which tabs are still open, Speak sees every window's Claude tabs (their names and status only; the
+  "all windows" line on its row in Settings › Plugins).
 - **A click on a row** opens the full text.
 - **Pause all** is the button in the panel's title bar, and the gear beside it opens Speak's settings.
 

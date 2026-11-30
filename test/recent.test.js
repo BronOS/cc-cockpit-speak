@@ -71,6 +71,13 @@ test('the list under the card leaves out the item the card shows', T, () => {
   assert.deepEqual(P.listed(null), [])
 })
 
+test('Go to tab: open, closed (disabled), none for an announcement', T, () => {
+  assert.deepEqual(P.gotoView({ tab: 'open' }), { disabled: false, title: 'Go to tab' })
+  assert.deepEqual(P.gotoView({ tab: 'closed' }), { disabled: true, title: 'This tab is closed' })
+  assert.equal(P.gotoView({ tab: null }), null)
+  assert.equal(P.gotoView({}), null)
+})
+
 test('the notice: server mode, not installed, installing; none when ready', T, () => {
   assert.deepEqual(P.notice({ serverMode: true }), { text: 'Speak works in the desktop app only.', settings: false })
   assert.deepEqual(P.notice({ ready: false, unavailable: 'Install the voices first (Settings › Plugins › Speak)' }), { text: 'Install the voices first.', settings: true })

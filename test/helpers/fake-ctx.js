@@ -2,9 +2,12 @@
 // A fake plugin ctx with the parts Speak uses: appStorage, sessions (onReply, onChange, list), tabToggles,
 // settingsPage, cli, services, log. The test drives it: reply(), sessions(), markerClick(), openPage(), ccc().
 
-function fakeCtx({ serverMode = false, sessions = [], groups = null, noToggles = false, appDataDir, projectDir = '/Users/someone/Projects/cc-cockpit', noPanels = false } = {}) {
+function fakeCtx({ serverMode = false, sessions = [], groups = null, noToggles = false, appDataDir, projectDir = '/Users/someone/Projects/cc-cockpit', noPanels = false, allTabs, noFocus = false } = {}) {
   const store = new Map()
-  const L = { reply: [], change: [], marker: [], page: [], panel: [], action: [] }
+  const L = { reply: [], change: [], allChange: [], marker: [], page: [], panel: [], action: [] }
+  // Every window's Claude tabs (list and onChange with { scope: 'all' }); by default this window's own.
+  let all = allTabs || sessions.map((s) => ({ tabId: s.tabId, own: true, project: { name: 'cc-cockpit' }, status: s.status }))
+  const focusCalls = []
   const panelPosts = []
   const headers = []
   const busy = []
@@ -34,8 +37,19 @@ function fakeCtx({ serverMode = false, sessions = [], groups = null, noToggles =
     },
     sessions: {
       onReply: (l) => (L.reply.push(l), () => (L.reply = L.reply.filter((x) => x !== l))),
-      onChange: (l) => (L.change.push(l), () => (L.change = L.change.filter((x) => x !== l))),
-      list: async () => sessions,
+      onChange: (l, o) =>
+        o && o.scope === 'all'
+          ? (L.allChange.push(l), () => (L.allChange = L.allChange.filter((x) => x !== l)))
+          : (L.change.push(l), () => (L.change = L.change.filter((x) => x !== l))),
+      list: async (o) => (o && o.scope === 'all' ? structuredClone(all) : sessions),
+      ...(noFocus
+        ? {}
+        : {
+            focus: async (tabId) => {
+              focusCalls.push(tabId)
+              return all.some((s) => s.tabId === tabId)
+            },
+          }),
     },
     tabToggles: noToggles
       ? undefined
@@ -63,6 +77,16 @@ function fakeCtx({ serverMode = false, sessions = [], groups = null, noToggles =
     logs,
     panelPosts,
     headers,
+    focusCalls,
+    /** Every window's tabs change (a tab closed in another window, say). */
+    allSessions(list) {
+      all = list
+      L.allChange.forEach((l) => l(structuredClone(list)))
+    },
+    /** Set what focus() and list({ scope: 'all' }) know without telling the listeners (a tab gone between events). */
+    setAllQuietly(list) {
+      all = list
+    },
     /** A message from the panel's page in a view ('desktop' or 'web:<n>'). */
     panel: (m, view = 'desktop') => L.panel.forEach(([id, l]) => l(m, { view, access: 'owner' })),
     panelAction: (actionId) => L.action.forEach(([id, l]) => l(actionId, { view: 'desktop', access: 'owner' })),
