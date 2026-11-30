@@ -410,7 +410,7 @@ test('announcements: the announcer gets settings, ready and say; say reaches the
   try {
     await settle()
     assert.equal(typeof given.settings, 'function')
-    assert.deepEqual(given.settings(), { paused: false, inbox: { on: true, groups: ['now'] }, calendar: { on: true, lead: 2 } })
+    assert.deepEqual(given.settings(), { paused: false, inbox: { on: true, groups: ['now'] }, calendar: { on: true, lead: 2 }, autopilot: { on: true } })
     assert.equal(given.ready(), true)
     given.say({ key: 'ann:1', kind: 'inbox', text: 'Mail from Anna Petrova: the contract is signed.' })
     given.say({ key: 'ann:2', kind: 'reply', text: 'never' })

@@ -31,6 +31,8 @@ const MAX_REASON = 120
 const MAX_ERROR = 300
 const DESKTOP_ONLY = 'Speak works in the desktop app only: in server mode the speakers would be the server\'s.'
 const PANEL = 'recent'
+// What the announcer may hand over: new Inbox items, upcoming meetings, and Autopilot picking up a task.
+const ANNOUNCED = ['inbox', 'calendar', 'autopilot']
 const NO_RUNTIME = 'The voice runtime is missing from this copy of Speak (lib/runtime.js); reinstall the plugin.'
 
 const why = (e) => (e && e.message ? e.message : String(e))
@@ -650,8 +652,11 @@ function createSpeak(ctx, deps = {}) {
       const ac = new AbortController()
       pendingAnnouncements.add(ac)
       try {
-        if (!a || typeof a !== 'object' || (a.kind !== 'inbox' && a.kind !== 'calendar')) return
+        if (!a || typeof a !== 'object' || !ANNOUNCED.includes(a.kind)) return
         if (typeof a.key !== 'string' || !a.key || typeof a.text !== 'string') return
+        // Autopilot's names the tab it opened (Go to tab on its row); the others have none.
+        const tabId = a.kind === 'autopilot' && typeof a.tabId === 'string' && a.tabId.length > 0 && a.tabId.length <= 100 ? a.tabId : undefined
+        if (a.kind === 'autopilot' && !tabId) return
         const startedAt = Date.now()
         const s = await fresh()
         if (s.paused || !ready() || !runtime) return
@@ -662,6 +667,7 @@ function createSpeak(ctx, deps = {}) {
           key: a.key,
           kind: a.kind,
           label: REC.labelFor({ kind: a.kind, text: a.text }),
+          ...(tabId ? { tabId } : {}),
           text: plan.text,
           lang: plan.lang,
           voice: plan.voice,
