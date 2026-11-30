@@ -143,23 +143,61 @@ test("Stop on the card stops that item only, even when it plays from another win
   const w = windowOf(rt)
   try {
     await settle()
+    const states = () => w.f.panelPosts.filter((p) => p.m.type === 'state').length
+    const before = states()
     rt.playing({ id: 'p1', tabId: 'elsewhere', playing: true, piece: 2, pieces: 5, leftMs: 30000 })
-    let st = w.f.panelState()
-    assert.equal(st.now.id, 'p1')
-    assert.equal(st.now.piece, 2)
-    assert.equal(st.now.label, '', 'not listed yet: the card waits for the list')
+    let now = w.f.panelNow()
+    assert.equal(now.id, 'p1')
+    assert.equal(now.piece, 2)
+    assert.equal(now.label, '', 'not listed yet: the card waits for the list')
     assert.deepEqual(w.f.busy, [], 'no pulse for a tab of another window')
+    rt.playing({ id: 'p1', tabId: 'elsewhere', playing: true, piece: 3, pieces: 5, leftMs: 20000 })
+    assert.equal(states(), before, 'progress sends the card only, not the whole list')
     rt.emitRecent([{ id: 'p1', kind: 'inbox', label: 'Mail from Anna.', text: 'Mail from Anna.', lang: 'en', at: 1 }])
-    st = w.f.panelState()
-    assert.equal(st.now.label, 'Mail from Anna.')
-    assert.deepEqual(st.recent, [], 'the playing item is on the card, not in the list')
+    assert.equal(w.f.panelState().now.label, 'Mail from Anna.')
     w.f.panel({ type: 'stop', id: 'p1' })
     await settle()
     assert.deepEqual(rt.stops(), [{ id: 'p1' }])
     rt.playing({ id: 'p1', playing: false })
-    st = w.f.panelState()
-    assert.equal(st.now, null)
-    assert.equal(st.recent.length, 1)
+    assert.equal(w.f.panelNow(), null)
+  } finally {
+    w.speak.dispose()
+  }
+})
+
+test('the card goes when the worker or the voices go, with no playing: false', T, async () => {
+  const rt = stubRuntime()
+  const w = windowOf(rt)
+  try {
+    await settle()
+    rt.playing({ id: 'p1', playing: true, piece: 1, pieces: 3, leftMs: 9000 })
+    assert.equal(w.f.panelNow().id, 'p1')
+    rt.setState({ worker: 'down' })
+    assert.equal(w.f.panelNow(), null)
+    rt.setState({ worker: 'up' })
+    rt.playing({ id: 'p2', playing: true })
+    rt.setState({ phase: 'error', error: 'the worker failed' })
+    assert.equal(w.f.panelNow(), null)
+  } finally {
+    w.speak.dispose()
+  }
+})
+
+test('install progress reaches the panel only when what it shows changes (whole percent, step)', T, async () => {
+  const rt = stubRuntime({ phase: 'missing', voices: { en: false, ru: false } })
+  const w = windowOf(rt)
+  try {
+    await settle()
+    const states = () => w.f.panelPosts.filter((p) => p.m.type === 'state').length
+    const n = states()
+    const inst = (step, done) => rt.setState({ phase: 'installing', installing: { lang: 'en', step, done, total: 1000 } })
+    inst('Kokoro model', 100)
+    inst('Kokoro model', 101)
+    inst('Kokoro model', 104)
+    assert.equal(states(), n + 1)
+    inst('Kokoro model', 120)
+    inst('Check', 0)
+    assert.equal(states(), n + 3)
   } finally {
     w.speak.dispose()
   }
@@ -264,3 +302,34 @@ test('what was said stays in memory: not in the log, appStorage, ccc speak statu
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+for (const mode of ['ok', 'fail']) {
+  test('with translation on (claude ' + mode + '), what was said still stays out of the log, appStorage, status and files', T, async () => {
+    const MARK = 'Wombat-Marker-' + mode
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'speak-recent-'))
+    const rt = stubRuntime({ voices: { en: true, ru: true } }, { keepRecent: true })
+    const procs = processes({ FAKE_CLAUDE_MODE: mode })
+    const w = windowOf(rt, { ctx: { appDataDir: dir }, procs })
+    try {
+      await w.f.ctx.appStorage.set(SET.KEY, { ...SET.defaults(), translate: { to: 'ru', model: 'haiku', effort: 'default' } })
+      await settle()
+      w.f.reply(reply('a', 'The ' + MARK + ' is done.'))
+      await until(() => rt.says().length === 1)
+      assert.equal(rt.says()[0].lang, mode === 'ok' ? 'ru' : 'en')
+      assert.equal(w.spawned.filter((a) => a.includes('-p')).length, 1)
+      if (mode === 'fail') assert.ok(w.speak.last.error, 'the failure is in the status')
+      const status = (await w.f.ccc([])).stdout + (await w.f.ccc(['status', '--json'])).stdout
+      const where = {
+        log: JSON.stringify(w.f.logs),
+        appStorage: JSON.stringify([...w.f.store]),
+        status,
+        files: filesUnder(dir).map((p) => fs.readFileSync(p, 'utf8')).join('\n'),
+      }
+      for (const [k, v] of Object.entries(where)) assert.ok(!v.includes(MARK), 'the text reached ' + k)
+    } finally {
+      w.speak.dispose()
+      procs.killAll()
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+}

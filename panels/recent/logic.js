@@ -66,7 +66,13 @@
     return { text: /[.!?…]$/.test(t) ? t : t + '.', settings: true }
   }
 
-  const api = { KIND_NAMES, timeText, snippet, rowView, leftText, cardView, notice }
+  /** The rows under the card: the list without the item the card shows. */
+  function listed(m) {
+    const recent = m && Array.isArray(m.recent) ? m.recent : []
+    return m && m.now ? recent.filter((x) => x.id !== m.now.id) : recent
+  }
+
+  const api = { KIND_NAMES, listed, timeText, snippet, rowView, leftText, cardView, notice }
   if (typeof module === 'object' && module.exports) module.exports = api
   else root.SpeakRecent = api
 })(typeof globalThis !== 'undefined' ? globalThis : this)

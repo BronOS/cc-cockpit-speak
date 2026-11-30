@@ -64,6 +64,13 @@ test('the card: piece n of m, the bar, and the time left counting down between e
   assert.equal(P.leftText(undefined), null)
 })
 
+test('the list under the card leaves out the item the card shows', T, () => {
+  const recent = [{ id: 'a' }, { id: 'b' }]
+  assert.deepEqual(P.listed({ recent, now: { id: 'a' } }), [{ id: 'b' }])
+  assert.deepEqual(P.listed({ recent, now: null }), recent)
+  assert.deepEqual(P.listed(null), [])
+})
+
 test('the notice: server mode, not installed, installing; none when ready', T, () => {
   assert.deepEqual(P.notice({ serverMode: true }), { text: 'Speak works in the desktop app only.', settings: false })
   assert.deepEqual(P.notice({ ready: false, unavailable: 'Install the voices first (Settings › Plugins › Speak)' }), { text: 'Install the voices first.', settings: true })

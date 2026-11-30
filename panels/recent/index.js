@@ -44,9 +44,13 @@
 
   const kindIcon = (kind, extra) => el('span', { class: 'kind' + (kind === 'reply' ? ' reply' : '') + (extra ? ' ' + extra : '') }, icon(kind))
 
+  let msgTimer = null
   function say(text) {
     $('msg').textContent = text || ''
+    clearTimeout(msgTimer)
+    if (text) msgTimer = setTimeout(() => ($('msg').textContent = page.m && page.m.testMode ? TEST_MODE : ''), 8000)
   }
+  const TEST_MODE = 'Test mode: BRONOS_SPEAK_TEST is set.'
 
   // ---- the now-playing card: drawn once per item, then patched in place as progress comes ----
 
@@ -92,18 +96,19 @@
 
   function drawList() {
     const m = page.m
-    const json = JSON.stringify([m.recent, m.ready && m.repeat])
+    const recent = L.listed(m)
+    const json = JSON.stringify([recent, m.ready && m.repeat])
     if (json === page.listJson) return
     page.listJson = json
     const list = $('list')
-    if (!m.recent.length) {
+    if (!recent.length) {
       list.replaceChildren(m.now || !m.ready ? '' : el('div', { class: 'cc-empty' }, 'Nothing said yet.'))
       return
     }
-    if (!m.recent.some((x) => x.id === page.open)) page.open = null
+    if (!recent.some((x) => x.id === page.open)) page.open = null
     const canRepeat = m.ready && m.repeat
     const rows = []
-    for (const it of m.recent) {
+    for (const it of recent) {
       const v = L.rowView(it)
       const toggle = () => {
         page.open = page.open === it.id ? null : it.id
@@ -184,7 +189,7 @@
     drawCard()
     drawNotice()
     drawList()
-    if (m.testMode) say('Test mode: BRONOS_SPEAK_TEST is set.')
+    if (m.testMode && !$('msg').textContent) $('msg').textContent = TEST_MODE
   }
 
   ccPanel.onMessage((m) => {
@@ -193,6 +198,12 @@
       page.m = { ...m, recent: Array.isArray(m.recent) ? m.recent : [] }
       page.got = Date.now()
       draw()
+    } else if (m.type === 'now') {
+      if (!page.m || page.m.serverMode) return
+      page.m = { ...page.m, now: m.now || null }
+      page.got = Date.now()
+      drawCard()
+      drawList()
     } else if (m.type === 'refused') {
       say(m.reason)
     } else if (m.type === 'repeated' && m.result !== 'played' && m.result !== 'replaced') {

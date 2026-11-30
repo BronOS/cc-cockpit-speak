@@ -74,6 +74,7 @@ function createSpeak(ctx, deps = {}) {
   let recentList = []
   let nowPlaying = null
   let headerPaused = null
+  let lastPanelKey = null
   const tabNames = new Map()
   const project = REC.projectName(ctx.projectDir)
   const hasPanels = !!ctx.panels && typeof ctx.panels.post === 'function' && typeof ctx.panels.onMessage === 'function'
@@ -299,9 +300,18 @@ function createSpeak(ctx, deps = {}) {
     return { ...nowPlaying, kind: it ? it.kind : null, label: it ? it.label : '', text: it ? it.text : '', lang: it ? it.lang : null }
   }
 
+  /** What the panel shows besides the list and the card; install progress in whole percent. */
+  function panelStatusKey() {
+    const st = serverMode ? null : state()
+    const i = st && st.phase === 'installing' && st.installing
+    const pct = i && Number.isFinite(i.done) && Number.isFinite(i.total) && i.total > 0 ? Math.round((100 * i.done) / i.total) : null
+    return JSON.stringify([ready(), unavailableReason(st), i ? [i.lang, i.step, pct] : null, !!runtime && typeof runtime.repeat === 'function'])
+  }
+
   function panelMessage() {
     const st = serverMode ? null : state()
     const now = nowView()
+    lastPanelKey = panelStatusKey()
     return {
       type: 'state',
       serverMode,
@@ -312,8 +322,18 @@ function createSpeak(ctx, deps = {}) {
       paused: cached.paused === true,
       repeat: !!runtime && typeof runtime.repeat === 'function',
       now,
-      recent: now ? recentList.filter((x) => x.id !== now.id) : recentList,
+      recent: recentList,
       lastError: last.error,
+    }
+  }
+
+  /** Progress of what is playing: the card only, not the 20 texts again. */
+  function pushNow() {
+    if (!hasPanels) return
+    try {
+      ctx.panels.post(PANEL, { type: 'now', now: nowView() })
+    } catch (e) {
+      log.warn('speak: panel: ' + why(e))
     }
   }
 
@@ -439,7 +459,14 @@ function createSpeak(ctx, deps = {}) {
   function onState(st) {
     updateUnavailable(st)
     pushState()
-    pushPanel()
+    // Nothing plays once the voices or the worker are gone: no playing: false may come for the item on the card.
+    if (nowPlaying && (!st || st.phase !== 'ready' || st.worker === 'down')) {
+      nowPlaying = null
+      pushNow()
+    }
+    // Install progress comes often: the panel gets the state only when what it shows changed.
+    const key = panelStatusKey()
+    if (key !== lastPanelKey) pushPanel()
   }
 
   function onRecent(list) {
@@ -453,7 +480,7 @@ function createSpeak(ctx, deps = {}) {
     if (p) {
       if (p.playing) nowPlaying = p
       else if (nowPlaying && nowPlaying.id === p.id) nowPlaying = null
-      pushPanel()
+      pushNow()
     }
     if (!e || typeof e.tabId !== 'string' || !replies.own(e.tabId)) return
     if (!hasToggles || typeof ctx.tabToggles.setBusy !== 'function') return

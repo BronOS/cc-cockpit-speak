@@ -71,6 +71,11 @@ function fakeCtx({ serverMode = false, sessions = [], groups = null, noToggles =
       const s = panelPosts.filter((p) => p.m && p.m.type === 'state' && !p.view)
       return s.length ? s[s.length - 1].m : null
     },
+    /** What the panel's card shows now: the last 'now' message, or the last state's. */
+    panelNow: () => {
+      const s = panelPosts.filter((p) => p.m && (p.m.type === 'now' || p.m.type === 'state') && !p.view)
+      return s.length ? s[s.length - 1].m.now : null
+    },
     reply: (r) => L.reply.forEach((l) => l(r)),
     sessions: (list) => L.change.forEach((l) => l(list)),
     markerClick: (e) => L.marker.forEach((l) => l(e)),
