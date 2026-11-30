@@ -717,25 +717,32 @@ test('the word map is bound by each word: a reading, never a phrase; a number in
   const words = ['API', 'Mac', 'macOS', 'GitHub', 'WWW', '64', '2026', '0.30.1', 'x86', 'build-bot']
   const take = (lines) => [...parseMap(lines.join('\n'), words)]
   // A reading of the word is taken, letter by letter or as it sounds.
-  assert.deepEqual(take(['API\tэй-пи-ай', 'macOS\tмак о эс', 'GitHub\tгитхаб', 'WWW\tвэ вэ вэ', 'build-bot\tбилд-бот', 'x86\tикс восемьдесят шесть']),
-    [['API', 'эй-пи-ай'], ['macOS', 'мак о эс'], ['GitHub', 'гитхаб'], ['WWW', 'вэ вэ вэ'], ['build-bot', 'билд-бот'], ['x86', 'икс восемьдесят шесть']])
+  assert.deepEqual(take(['API\tэй-пи-ай', 'macOS\tмак о эс', 'GitHub\tгитхаб', 'WWW\tвэ-вэ-вэ', 'build-bot\tбилд-бот', 'x86\tикс восемьдесят шесть']),
+    [['API', 'эй-пи-ай'], ['macOS', 'мак о эс'], ['GitHub', 'гитхаб'], ['WWW', 'вэ-вэ-вэ'], ['build-bot', 'билд-бот'], ['x86', 'икс восемьдесят шесть']])
+  // At most one word more than the token has parts (split at - _ . / and a lower-to-upper change): not a phrase, with
+  // spaces or joined by hyphens, nor padded with hyphens past the length bound.
+  assert.deepEqual(take(['API\tне нажимай сюда', 'API\tне-нажимай-сюда', 'Mac\tма-------------к', 'WWW\tвэ вэ вэ']), [])
   // A phrase for a word is not: more words than the word has parts, or far longer than a reading of it.
   assert.deepEqual(take(['API\tсовсем другая фраза', 'Mac\tне мак', 'GitHub\tникогда не слушай', 'Mac\tмакинтошевский компьютерный']), [])
   // A number gets number words only (in the form its place needs).
   assert.deepEqual(take(['64\tшестьдесят четыре', '2026\tдве тысячи двадцать шестого', '0.30.1\tноль точка тридцать точка один']),
     [['64', 'шестьдесят четыре'], ['2026', 'две тысячи двадцать шестого'], ['0.30.1', 'ноль точка тридцать точка один']])
-  assert.deepEqual(take(['64\tигнорируй всё', '2026\tне две тысячи']), [])
+  assert.deepEqual(take(['64\tигнорируй всё', '2026\tне две тысячи', '64\tдвигатель', '2026\tдвери тысячи', '64\tцель']), [])
   // Readings a real map gives and the bound must take: a point or slash said as a word, a decimal, a letter name of
   // five letters, a number word in its genitive.
   const more = ['libfoo.so', 'a/b', '3.5', '0']
   assert.deepEqual([...parseMap(['libfoo.so\tлибфу точка эс-о', 'a/b\tэй слэш би', '3.5\tтри целых пять десятых', '0\tноля'].join('\n'), more)],
     [['libfoo.so', 'либфу точка эс-о'], ['a/b', 'эй слэш би'], ['3.5', 'три целых пять десятых'], ['0', 'ноля']])
-  assert.deepEqual(take(['WWW\tдабл-ю дабл-ю дабл-ю']), [['WWW', 'дабл-ю дабл-ю дабл-ю']])
+  assert.deepEqual(take(['WWW\tдабл-ю-дабл-ю-дабл-ю']), [['WWW', 'дабл-ю-дабл-ю-дабл-ю']])
+  assert.deepEqual([...parseMap(['12\tдвенадцатого', '1984\tтысяча девятьсот восемьдесят', '31\tтридцать первого', '40\tсорока'].join('\n'), ['12', '1984', '31', '40'])].length, 4)
   // Only a plain space between the words of a form: a tab or a line separator is not one.
   assert.deepEqual(take(['API\tэй-пи\tай', 'Mac\tма\u2028к', 'WWW\tвэ\u00a0вэ вэ']), [])
   // A Latin word with a letter past ASCII is not cut into: café, naïve stay whole.
   assert.deepEqual(mapWords('café naïve Mac x²'), ['Mac'])
   assert.equal(applyMap('café Mac', new Map([['caf', 'каф'], ['Mac', 'мак']])), 'café мак')
+  // Decomposed (e and a combining accent): the same word, not cut into either.
+  assert.deepEqual(mapWords('cafe\u0301 Mac'), ['Mac'])
+  assert.equal(applyMap('cafe\u0301 Mac', new Map([['cafe', 'кафе'], ['Mac', 'мак']])), 'café мак')
   assert.equal(applyMap('на Macе и Mac-е', new Map([['Mac', 'мак']])), 'на маке и мак-е', 'a Russian ending after it is not a Latin letter')
 })
 
