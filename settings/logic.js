@@ -98,6 +98,22 @@ function toggleGroup(picked, id, on) {
 const MODEL_LABELS = { haiku: 'Haiku', sonnet: 'Sonnet', opus: 'Opus' }
 const EFFORT_LABELS = { default: 'Default', low: 'Low', medium: 'Medium', high: 'High' }
 
+// English voices differ by accent, so it is named there; for the other languages every voice has the same one.
+const ACCENTS = { US: 'American', British: 'British' }
+
+/**
+ * A voice option's text from the pins' entry: "Heart (female, American)", "Dora (female)". Sex and the English
+ * accent only when the pins give them; never anything but those words.
+ */
+function voiceLabel(v, lang) {
+  if (!v || typeof v !== 'object') return ''
+  const name = String(v.label || v.id || '')
+  const sex = v.sex === 'female' || v.sex === 'male' ? v.sex : null
+  const accent = lang === 'en' && Object.prototype.hasOwnProperty.call(ACCENTS, v.accent) ? ACCENTS[v.accent] : null
+  const more = [sex, accent].filter(Boolean)
+  return more.length ? name + ' (' + more.join(', ') + ')' : name
+}
+
 /** The lead time typed in the box: a whole number of minutes, or null (the box is put back). */
 function leadOf(text, { min, max }) {
   const t = String(text).trim()
@@ -106,6 +122,6 @@ function leadOf(text, { min, max }) {
   return n >= min && n <= max ? n : null
 }
 
-const api = { installView, stepsSeen, progressOnly, amountText, tabsOnText, withChange, groupChoices, toggleGroup, leadOf, MODEL_LABELS, EFFORT_LABELS }
+const api = { installView, stepsSeen, progressOnly, amountText, tabsOnText, withChange, groupChoices, toggleGroup, leadOf, voiceLabel, MODEL_LABELS, EFFORT_LABELS }
 if (typeof module === 'object' && module.exports) module.exports = api
 else globalThis.SpeakLogic = api
