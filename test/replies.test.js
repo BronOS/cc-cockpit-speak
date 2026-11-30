@@ -28,6 +28,15 @@ test('a turn start stops only that tab; permission to working is the same turn',
   assert.deepEqual(r.sessions([tab('b', 'working', ['speak'])]), [])
 })
 
+test('a turn whose working was folded away (straight to needs-permission) still stops the reading', T, () => {
+  const r = createReplies()
+  r.sessions([tab('a', 'waiting', ['speak'])])
+  const a = r.begin('a')
+  assert.deepEqual(r.sessions([tab('a', 'needs-permission', ['speak'])]), ['a'])
+  assert.equal(r.current('a', a.gen), false)
+  assert.deepEqual(r.sessions([tab('a', 'working', ['speak'])]), [])
+})
+
 test('a list that still says working when the reply arrives does not stop it', T, () => {
   const r = createReplies()
   r.sessions([tab('a', 'working', ['speak'])])

@@ -17,6 +17,7 @@ function installView(rt) {
       mode: 'installing',
       chip: { label: 'Installing', spinner: true },
       lang: i.lang === 'ru' ? 'ru' : 'en',
+      stepName: String(i.step || 'Starting'),
       step: String(i.step || 'Starting') + (percent !== null ? ': ' + amountText(done, total) : ''),
       percent,
     }
@@ -26,6 +27,31 @@ function installView(rt) {
     return { mode: 'ready', chip: { label: rt.worker === 'up' || !rt.worker ? 'Ready' : 'Starting', off: false }, ru: !!rt.voices.ru, player: rt.player || null }
   }
   return { mode: 'missing', chip: { label: 'Not installed', off: true } }
+}
+
+/**
+ * The install's steps as the page saw them: the runtime names only the current one, so earlier steps the page saw
+ * are shown done, then the current one. A new install (another language, or the list restarting) starts over.
+ */
+function stepsSeen(seen, view) {
+  if (!view || view.mode !== 'installing') return { lang: null, steps: [] }
+  const name = view.stepName
+  const prev = seen && seen.lang === view.lang ? seen.steps : []
+  if (!name) return { lang: view.lang, steps: prev }
+  if (prev.length && prev[prev.length - 1] === name) return { lang: view.lang, steps: prev }
+  if (prev.includes(name)) return { lang: view.lang, steps: [name] }
+  return { lang: view.lang, steps: [...prev, name].slice(-8) }
+}
+
+/**
+ * True when the new state differs from the old one only in the install's progress, so the page patches the bar
+ * and the step in place instead of drawing everything again (which would close an open drop-down mid-install).
+ */
+function progressOnly(prev, next) {
+  if (!prev || !next || !prev.runtime || !next.runtime) return false
+  if (prev.runtime.phase !== 'installing' || next.runtime.phase !== 'installing') return false
+  const strip = (m) => JSON.stringify({ ...m, runtime: { ...m.runtime, installing: m.runtime.installing && { lang: m.runtime.installing.lang, step: m.runtime.installing.step } } })
+  return strip(prev) === strip(next)
 }
 
 /** "182 of 337 MB" for byte counts, else "3 of 7". */
@@ -75,6 +101,6 @@ function leadOf(text, { min, max }) {
   return n >= min && n <= max ? n : null
 }
 
-const api = { installView, amountText, tabsOnText, withChange, groupChoices, toggleGroup, leadOf, MODEL_LABELS, EFFORT_LABELS }
+const api = { installView, stepsSeen, progressOnly, amountText, tabsOnText, withChange, groupChoices, toggleGroup, leadOf, MODEL_LABELS, EFFORT_LABELS }
 if (typeof module === 'object' && module.exports) module.exports = api
 else globalThis.SpeakLogic = api

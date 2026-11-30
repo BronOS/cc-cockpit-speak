@@ -49,3 +49,25 @@ test('the lead time box takes whole minutes in range only', T, () => {
   assert.equal(L.leadOf('1.5', r), null)
   assert.equal(L.leadOf('', r), null)
 })
+
+test('install steps: the ones the page saw are done, then the current one; a new install starts over', T, () => {
+  const v = (step, lang = 'en') => L.installView({ phase: 'installing', installing: { lang, step, done: 1, total: 2 } })
+  let s = L.stepsSeen(null, v('uv'))
+  s = L.stepsSeen(s, v('uv'))
+  s = L.stepsSeen(s, v('Python 3.12 and packages'))
+  s = L.stepsSeen(s, v('Kokoro model'))
+  assert.deepEqual(s, { lang: 'en', steps: ['uv', 'Python 3.12 and packages', 'Kokoro model'] })
+  assert.deepEqual(L.stepsSeen(s, v('uv', 'ru')).steps, ['uv'])
+  assert.deepEqual(L.stepsSeen(s, v('uv')).steps, ['uv'])
+  assert.deepEqual(L.stepsSeen(s, L.installView({ phase: 'ready', voices: { en: true } })), { lang: null, steps: [] })
+})
+
+test('only progress changed: patched in place; anything else redraws', T, () => {
+  const base = { type: 'state', settings: defaults(), tabsOn: 1, runtime: { phase: 'installing', installing: { lang: 'en', step: 'Kokoro model', done: 1, total: 9 } } }
+  const more = { ...base, runtime: { ...base.runtime, installing: { ...base.runtime.installing, done: 5 } } }
+  assert.equal(L.progressOnly(base, more), true)
+  assert.equal(L.progressOnly(base, { ...more, tabsOn: 2 }), false)
+  assert.equal(L.progressOnly(base, { ...more, runtime: { ...more.runtime, installing: { ...more.runtime.installing, step: 'Check' } } }), false)
+  assert.equal(L.progressOnly(base, { ...base, runtime: { phase: 'ready', voices: { en: true } } }), false)
+  assert.equal(L.progressOnly(null, base), false)
+})

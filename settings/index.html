@@ -30,6 +30,7 @@
       .progress { height: 6px; border-radius: 3px; background: var(--cc-surface-3); overflow: hidden; width: 260px; }
       .progress > div { height: 100%; background: var(--cc-accent); transition: width .3s; }
       .steps { margin: 6px 0 0; padding: 0; list-style: none; color: var(--cc-fg-muted); font-size: var(--cc-text-s); line-height: 1.8; }
+      .steps .done::before { content: "✓ "; color: var(--cc-status-waiting); }
       .steps .now::before { content: "↓ "; color: var(--cc-accent); }
       @media (prefers-reduced-motion: reduce) { .progress > div { transition: none; } }
     </style>

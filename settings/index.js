@@ -11,7 +11,7 @@
 // remove.
 
 const L = globalThis.SpeakLogic
-const page = { st: null, draft: null, error: null, playing: null, confirmRemove: false, fatal: null }
+const page = { st: null, draft: null, error: null, playing: null, confirmRemove: false, fatal: null, seen: null }
 const $ = (id) => document.getElementById(id)
 
 function el(tag, props, ...children) {
@@ -98,8 +98,9 @@ function voicesGroup(st, d) {
     cards.push(row('English voices', 'About 0.5 GB: a private Python and the Kokoro model. Nothing is installed into your system.', btn('Install', () => ccPanel.post({ type: 'install', russian: false }), { cls: 'cc-primary' })))
   } else if (v.mode === 'installing') {
     const label = el('span', { class: 'cc-settings-label', text: v.lang === 'ru' ? 'Russian voices' : 'English voices' })
-    const text = el('div', { class: 'cc-settings-row-text' }, label, el('ul', { class: 'steps' }, el('li', { class: 'now', text: v.step })))
-    const bar = el('div', { class: 'progress' + (v.percent === null ? ' busy' : '') }, el('div', { style: 'width:' + (v.percent === null ? 30 : v.percent) + '%' }))
+    const done = (page.seen ? page.seen.steps : []).slice(0, -1).map((s) => el('li', { class: 'done', text: s }))
+    const text = el('div', { class: 'cc-settings-row-text' }, label, el('ul', { class: 'steps' }, ...done, el('li', { class: 'now', id: 'step', text: v.step })))
+    const bar = el('div', { class: 'progress' }, el('div', { id: 'bar', style: 'width:' + (v.percent === null ? 30 : v.percent) + '%' }))
     cards.push(el('div', { class: 'cc-settings-row' }, text, el('div', { class: 'cc-settings-control column' }, bar, btn('Cancel', () => ccPanel.post({ type: 'cancel' }), { cls: 'cc-ghost' }))))
   } else if (v.mode === 'error') {
     cards.push(row('The voices stopped', v.error, [btn('Install again', () => ccPanel.post({ type: 'install', russian: false })), removeButton()]))
@@ -226,7 +227,16 @@ function render() {
 ccPanel.onMessage((m) => {
   if (!m || typeof m !== 'object') return
   if (m.type === 'state') {
+    const patch = L.progressOnly(page.st, m)
+    page.seen = L.stepsSeen(page.seen, L.installView(m.runtime))
     page.st = m
+    if (patch && $('bar') && $('step')) {
+      // Progress only: the bar and the step text change in place, so an open drop-down or a typed value stays.
+      const v = L.installView(m.runtime)
+      $('bar').style.width = (v.percent === null ? 30 : v.percent) + '%'
+      $('step').textContent = v.step
+      return
+    }
     page.draft = m.settings
     if (page.playing && !(m.runtime && m.runtime.phase === 'ready')) page.playing = null
     render()

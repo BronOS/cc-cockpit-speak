@@ -1,7 +1,7 @@
 'use strict'
-// The prototype's 9 speech tests (claude-config speak/tests/test_speak.py, SpeechText), case for case; its two
-// chunks() tests moved with chunks() to the worker. Plus the plugin's own: Cyrillic kept for translation, the
-// 6,000-character cut.
+// The prototype's 8 to_speech tests (claude-config speak/tests/test_speak.py, SpeechText), case for case; its
+// ninth, the chunks() test, moved with chunks() to the worker. Plus the plugin's own: an empty reply, Cyrillic kept
+// for translation, the 6,000-character cut.
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { toSpeech, limitSpeech, REST } = require('../lib/clean')
