@@ -20,11 +20,11 @@
     return t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t
   }
 
-  /** A Recent row: its title, a language badge for Russian, and the muted line under it. */
+  /** A Recent row: its title, a language badge for one said in another language than English, and the muted line. */
   function rowView(it, tz) {
     const meta = [it.kind === 'reply' ? snippet(it.text) : KIND_NAMES[it.kind] || '', timeText(it.at, tz)]
     if (it.result === 'stopped' || it.result === 'failed') meta.push(it.result)
-    return { title: it.label || KIND_NAMES[it.kind] || '', badge: it.lang === 'ru' ? 'ru' : null, meta: meta.filter(Boolean).join(' · ') }
+    return { title: it.label || KIND_NAMES[it.kind] || '', badge: typeof it.lang === 'string' && it.lang !== 'en' ? it.lang : null, meta: meta.filter(Boolean).join(' · ') }
   }
 
   /** "about 40 s left": seconds in fives above 10 s, minutes from a minute on; null when not known. */

@@ -23,6 +23,7 @@ const SET = require('./lib/settings')
 const { createReplies, TOGGLE } = require('./lib/replies')
 const CLI = require('./lib/cli')
 const REC = require('./lib/recent')
+const LANG = require('./lib/languages')
 
 const STOPPED_KEY = 'stoppedAt'
 const SETTINGS_POLL_MS = 5000
@@ -124,7 +125,8 @@ function createSpeak(ctx, deps = {}) {
     if (deps.voices) return deps.voices
     const pins = optional('./lib/pins')
     const v = pins && pins.VOICES
-    return v && typeof v === 'object' ? { en: Array.isArray(v.en) ? v.en : [], ru: Array.isArray(v.ru) ? v.ru : [] } : { en: [], ru: [] }
+    // One list per language of the table (empty when the pins have none for it).
+    return Object.fromEntries(LANG.CODES.map((code) => [code, v && typeof v === 'object' && Array.isArray(v[code]) ? v[code] : []]))
   }
   async function fresh() {
     const was = cached.paused
@@ -191,10 +193,13 @@ function createSpeak(ctx, deps = {}) {
   }
 
   let groupsCache = null
+  // The page's language list: code, name and whether it has its own install (the page keeps no copy).
+  const LANGUAGES = LANG.LANGUAGES.map((l) => ({ code: l.code, name: l.name, ownInstall: LANG.ownInstall(l.code) }))
   async function stateMessage({ withGroups = false } = {}) {
     if (withGroups) groupsCache = await inboxGroups()
     return {
       type: 'state',
+      languages: LANGUAGES,
       serverMode,
       testMode: testMode(),
       settings: await fresh(),
@@ -225,7 +230,6 @@ function createSpeak(ctx, deps = {}) {
   }
 
   const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
-  const LANGS = ['en', 'ru']
 
   async function onPageMessage(page, m) {
     const refuse = (reason) => page.post({ type: 'refused', reason: cut(reason, MAX_ERROR) })
@@ -238,10 +242,8 @@ function createSpeak(ctx, deps = {}) {
         const before = await fresh()
         const c = SET.check(m.settings, { voices: voices() })
         if (!c.ok) return refuse(c.reason)
-        const st = state()
-        if (c.value.translate.to === 'ru' && before.translate.to !== 'ru' && !(st && st.voices && st.voices.ru)) {
-          return refuse('Install the Russian voices first')
-        }
+        // A language with its own install (Russian) may be picked before it is installed: its row then offers
+        // Install, and until then the original text is spoken.
         await SET.save(ctx.appStorage, c.value)
         cached = c.value
         if (c.value.paused && !before.paused) await stopAll()
@@ -250,12 +252,14 @@ function createSpeak(ctx, deps = {}) {
       }
       case 'play': {
         const lang = m.lang
-        if (!LANGS.includes(lang)) return refuse('unknown language')
+        if (!LANG.CODES.includes(lang)) return refuse('unknown language')
         const list = voices()[lang]
         if (typeof m.voice !== 'string' || !list.some((v) => v && v.id === m.voice)) return refuse('unknown voice')
         if (typeof m.speed !== 'number' || !(m.speed >= SET.SPEED.min - 1e-9 && m.speed <= SET.SPEED.max + 1e-9)) return refuse('bad speed')
         const st = state()
-        if (!ready() || !(st.voices && st.voices[lang])) return refuse(lang === 'ru' ? 'Install the Russian voices first' : 'Install the voices first')
+        // The Kokoro languages come with the English install; one with its own install (Russian) needs that too.
+        if (!ready()) return refuse('Install the voices first')
+        if (LANG.ownInstall(lang) && !(st.voices && st.voices[lang])) return refuse('Install the ' + LANG.nameOf(lang) + ' voices first')
         const res = await Promise.resolve(runtime.sample({ lang, voice: m.voice, speed: m.speed }))
         return page.post({ type: 'played', lang, result: res && typeof res.result === 'string' ? res.result : 'played' })
       }
@@ -593,15 +597,16 @@ function createSpeak(ctx, deps = {}) {
   async function prepare(markdown, s, signal, { truncated = false, kind = 'reply' } = {}) {
     const english = limitSpeech(toSpeech(markdown), { truncated }).text
     if (!english.trim()) return null
-    const en = { text: english, lang: 'en', voice: s.enVoice }
-    if (s.translate.to !== 'ru') return en
+    const en = { text: english, lang: 'en', voice: s.voices.en }
+    const to = s.translate.to
+    if (to === 'off' || !LANG.CODES.includes(to)) return en
     const st = state()
-    if (!(st && st.voices && st.voices.ru)) {
-      fail('translation: the Russian voices are not installed; spoke English')
+    if (LANG.ownInstall(to) && !(st && st.voices && st.voices[to])) {
+      fail('translation: the ' + LANG.nameOf(to) + ' voices are not installed; spoke the original text')
       return en
     }
     if (!translator) {
-      fail('translation: this app cannot run claude for a plugin (no ctx.processes); spoke English')
+      fail('translation: this app cannot run claude for a plugin (no ctx.processes); spoke the original text')
       return en
     }
     const source = limitSpeech(toSpeech(markdown, { keepRussian: true }), { truncated }).text
@@ -610,12 +615,12 @@ function createSpeak(ctx, deps = {}) {
     const n = ++translations
     const t0 = Date.now()
     log.info(`speak: translation #${n} start: ${kind}, ${s.translate.model}/${s.translate.effort}, ${source.length} chars`)
-    const r = await translator.translate(source, { to: 'ru', model: s.translate.model, effort: s.translate.effort, signal })
+    const r = await translator.translate(source, { to, model: s.translate.model, effort: s.translate.effort, signal })
     const result = r.ok ? 'ok' : r.reason === 'cancelled' || (signal && signal.aborted) ? 'cancelled' : 'failed'
     log.info(`speak: translation #${n} end: ${result}, ${Date.now() - t0} ms`)
-    if (r.ok) return { text: r.text, lang: 'ru', voice: s.ruVoice }
+    if (r.ok) return { text: r.text, lang: to, voice: s.voices[to] }
     if (r.reason === 'cancelled' || (signal && signal.aborted)) return null
-    fail('translation: ' + r.reason + '; spoke English')
+    fail('translation: ' + r.reason + '; spoke the original text')
     return en
   }
 

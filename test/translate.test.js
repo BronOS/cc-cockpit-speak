@@ -129,6 +129,26 @@ test('a translation is at most 3 times its source, cut at a sentence, then the r
   assert.equal(capLength('abcdefghij', 4, 'R.'), 'a R.')
 })
 
+test('every language of the table has a name, a prompt, a rest sentence, and is a pick', T, () => {
+  const LANG = require('../lib/languages')
+  const { PROMPTS, REST } = require('../lib/translate')
+  for (const l of LANG.LANGUAGES) {
+    assert.ok(l.name && l.prompt, l.code)
+    assert.match(PROMPTS[l.code], new RegExp('^You translate text into ' + l.prompt + ' for '), l.code)
+    assert.ok(REST[l.code] && REST[l.code] === l.rest, l.code)
+    assert.equal(checkPick({ ...PICK, to: l.code }).ok, true, l.code)
+  }
+  assert.ok(!PROMPTS.ru.includes('from English'), 'English is a target too: the Russian prompt names no source')
+  assert.match(PROMPTS.hi, /Devanagari/)
+  assert.match(PROMPTS.en, /for an English voice/)
+  assert.equal(argvFor({ bin: 'claude', ...PICK, to: 'pt-br' }).at(-1), PROMPTS['pt-br'])
+})
+
+test('a long Hindi translation is cut at its full stop (the danda)', T, () => {
+  const { capLength } = require('../lib/translate')
+  assert.equal(capLength('एक दो। तीन चार। पांच छह।', 20, 'R।'), 'एक दो। तीन चार। R।')
+})
+
 test('a failing claude says why; an empty answer is a failure', T, async () => {
   const s = setup({ FAKE_CLAUDE_MODE: 'fail' })
   try {

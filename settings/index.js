@@ -77,8 +77,8 @@ function playButton(lang, voice, enabled) {
 function voiceSelect(id, lang, list, value, enabled) {
   return el(
     'select',
-    { id, disabled: !enabled, onchange: (e) => change([lang === 'ru' ? 'ruVoice' : 'enVoice'], e.target.value) },
-    ...(list.length ? list : [{ id: value, label: value }]).map((v) => option(v.id, v.label || v.id, v.id === value))
+    { id, disabled: !enabled, onchange: (e) => change(['voices', lang], e.target.value) },
+    ...(list.length ? list : value ? [{ id: value, label: value }] : []).map((v) => option(v.id, v.label || v.id, v.id === value))
   )
 }
 
@@ -106,7 +106,7 @@ function voicesGroup(st, d) {
     cards.push(row('The voices stopped', v.error, [btn('Install again', () => ccPanel.post({ type: 'install', russian: false })), removeButton()]))
   } else {
     const ready = true
-    cards.push(row('English voice', 'Kokoro. Play reads a sample sentence.', [voiceSelect('en', 'en', st.voices.en || [], d.enVoice, ready), playButton('en', d.enVoice, ready)], 'en'))
+    cards.push(row('English voice', 'Kokoro. Play reads a sample sentence.', [voiceSelect('en', 'en', st.voices.en || [], d.voices.en, ready), playButton('en', d.voices.en, ready)], 'en'))
     const out = el('span', { id: 'speedOut', text: Number(d.speed).toFixed(2) })
     const slider = el('input', {
       id: 'speed',
@@ -121,7 +121,9 @@ function voicesGroup(st, d) {
     // Silero changes speed only in five steps (the worker takes the nearest), so say so where Russian is in use.
     const russian = d.translate.to === 'ru'
     cards.push(row('Speed', '1.0 is the voice\'s own pace.' + (russian ? ' Russian voices: five steps.' : ''), [slider, out], 'speed'))
-    cards.push(row('Installed', v.ru ? 'English and Russian voices.' : 'English 0.5 GB. Russian voices: 1.0 GB more.', [v.ru ? null : btn('Install Russian', () => ccPanel.post({ type: 'install', russian: true })), removeButton()]))
+    // No Install Russian here: Russian is installed from its row under Translation, once it is picked.
+    const installed = v.ru ? 'English, the voices of the Kokoro languages, and Russian.' : 'English and the voices of the Kokoro languages, 0.5 GB. Russian, when you pick it under Translation: 1.0 GB more.'
+    cards.push(row('Installed', installed, removeButton()))
     if (!v.player) cards.push(row('No sound player found', 'Install one: on Linux the package pulseaudio-utils (paplay) or alsa-utils (aplay).', null))
   }
   if (st.lastError) cards.push(el('div', { class: 'cc-settings-row' }, el('div', { class: 'cc-settings-row-text' }, el('span', { class: 'cc-settings-label', text: 'Last error' }), el('span', { class: 'cc-settings-help', text: st.lastError }))))
@@ -191,24 +193,40 @@ function whenGroup(st, d) {
 }
 
 function translationGroup(st, d) {
-  const ru = !!(st.runtime && st.runtime.voices && st.runtime.voices.ru)
-  const ready = L.installView(st.runtime).mode === 'ready'
+  const view = L.installView(st.runtime)
+  const ready = view.mode === 'ready'
+  const langs = Array.isArray(st.languages) ? st.languages : []
   const to = el(
     'select',
     { id: 'tr', onchange: (e) => change(['translate', 'to'], e.target.value) },
     option('off', 'Off', d.translate.to === 'off'),
-    option('ru', ru ? 'Russian' : 'Russian (install the Russian voices first)', d.translate.to === 'ru', !ru && d.translate.to !== 'ru')
+    ...langs.map((l) => option(l.code, l.name, d.translate.to === l.code))
   )
-  const model = el('select', { id: 'model', style: 'min-width:110px', onchange: (e) => change(['translate', 'model'], e.target.value) }, ...st.models.map((m) => option(m, L.MODEL_LABELS[m] || m, m === d.translate.model)))
+  const model = el('select', { id: 'model', style: 'min-width:110px', 'aria-label': 'Model', onchange: (e) => change(['translate', 'model'], e.target.value) }, ...st.models.map((m) => option(m, L.MODEL_LABELS[m] || m, m === d.translate.model)))
   const effort = el('select', { style: 'min-width:110px', 'aria-label': 'Effort', onchange: (e) => change(['translate', 'effort'], e.target.value) }, ...st.efforts.map((m) => option(m, L.EFFORT_LABELS[m] || m, m === d.translate.effort)))
   return group(
     'Translation',
     'Speak in another language than the text. Claude translates, on your subscription: with Haiku, about a tenth of a cent per reply, 3 to 8 seconds.',
     null,
-    row('Translate into', 'Everything spoken: replies, Inbox and meetings.', to, 'tr'),
-    row('Model and effort', 'If it fails or takes over 30 seconds, the English text is spoken.', [model, effort], 'model'),
-    row('Russian voice', ru ? 'Silero. Free for personal, non-commercial use.' : 'Silero, free for personal, non-commercial use: install the Russian voices first (Voices › Install Russian).', [voiceSelect('ru', 'ru', st.voices.ru || [], d.ruVoice, ru), playButton('ru', d.ruVoice, ru && ready)], 'ru')
+    row('Translate into', 'Everything spoken: replies, Inbox, meetings and Autopilot. If it fails or takes over 30 seconds, the original text is spoken.', [to, el('span', { class: 'muted', text: 'with' }), model, effort], 'tr'),
+    pickedVoiceRow(st, d, langs.find((l) => l.code === d.translate.to), ready)
   )
+}
+
+/**
+ * The voice of the picked language, under Translate into: none for Off or English (the English voice is under
+ * Voices); a Kokoro language's voices come with the English install; one with its own install (Russian) offers
+ * Install until it is there.
+ */
+function pickedVoiceRow(st, d, lang, ready) {
+  if (!lang || lang.code === 'en') return null
+  const label = lang.name + ' voice'
+  const list = st.voices[lang.code] || []
+  const pick = () => [voiceSelect(lang.code, lang.code, list, d.voices[lang.code], ready), playButton(lang.code, d.voices[lang.code], ready)]
+  if (!lang.ownInstall) return row(label, 'Kokoro. Comes with the English voices, nothing more to install. Less natural than the English ones: listen first.', pick(), lang.code)
+  const installed = !!(st.runtime && st.runtime.voices && st.runtime.voices[lang.code])
+  if (installed) return row(label, 'Silero. Free for personal, non-commercial use.', pick(), lang.code)
+  return row(label, 'Silero, free for personal, non-commercial use. 1.0 GB more to install.', ready ? btn('Install', () => ccPanel.post({ type: 'install', russian: true }), { cls: 'cc-primary' }) : null, lang.code)
 }
 
 function render() {
