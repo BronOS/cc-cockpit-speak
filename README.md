@@ -63,8 +63,9 @@ and names the file.
 One voice process serves every window, so windows never talk over each other. It runs while the window that started
 it is open; when that window closes, what was being read stops, and the next window starts a new one.
 
-onnxruntime's telemetry is switched off (`ORT_DISABLE_TELEMETRY`); nothing is sent or written outside the plugin's
-folder.
+onnxruntime's telemetry is switched off (`ORT_DISABLE_TELEMETRY`); nothing is sent anywhere. Everything is written
+in the plugin's folder, except the voice socket of a data folder whose path is too long for one (past 103 bytes): it
+then goes in a private folder of its own in the temp dir, which Remove deletes.
 
 ## Settings
 
@@ -121,8 +122,8 @@ cent and takes 3 to 8 seconds.
   is switched on and the last error. Add `--json` for the same facts as JSON.
 - `ccc speak stop` stops whatever is playing or waiting to be said, in every window.
 - `speak.log` in the plugin's data folder records what happened to each item: said, queued, dropped and why, played,
-  stopped. It names items by id, kind, tab, length and a hash, never the text. It is capped at 1 MB with one old file
-  kept, and Remove deletes it. Translations are in the plugin's own log (`ccc plugin logs bronos.speak`): a start and
+  stopped. It names items by id, kind, tab, the text's length and a hash of the announcement key: never the text, the
+  label or the key itself. It is capped at 1 MB with one old file kept, and Remove deletes it. Translations are in the plugin's own log (`ccc plugin logs bronos.speak`): a start and
   an end line each, with the model, the result and the time, never the text.
 
 ## Platforms
