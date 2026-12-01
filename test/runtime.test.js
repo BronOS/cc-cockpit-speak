@@ -7,7 +7,7 @@ const assert = require('node:assert/strict')
 const cp = require('node:child_process')
 const fs = require('node:fs')
 const path = require('node:path')
-const { tmp, cleanup, sharedStore, makeCtx, until, sleep, PYTHON } = require('./helpers')
+const { tmp, cleanup, onCleanup, sharedStore, makeCtx, until, sleep, PYTHON } = require('./helpers')
 const { createRuntime, sayMessage, cut } = require('../lib/runtime')
 const inst = require('../lib/install')
 const pins = require('../lib/pins')
@@ -204,7 +204,7 @@ test('the voices gone under a say that waits for its answer (Remove elsewhere, s
   const rt = w[0].rt
   try {
     await until(() => rt.state().worker === 'up', 'up')
-    const p = rt.say(reply('s1', 'One.', 't1', { stream: true }))
+    const p = rt.say(reply('s1', long(80), 't1'))
     await until(() => w[0].events.playing.some((e) => e.id === 's1'), 'said')
     for (const lang of ['ru', 'en']) fs.rmSync(L.marker(lang), { force: true })
     const r = await Promise.race([p, sleep(3000).then(() => ({ result: 'still waiting' }))])
@@ -415,11 +415,6 @@ test('no text in speak.log or any file under appDataDir, before or after a worke
     const u = await rt.say(reply('u', `${marker} UNSAYABLE.`, 't2'))
     assert.equal(u.result, 'failed')
     assert.ok(!JSON.stringify(u).includes('Quokka'), 'the reason names no text')
-    // A streamed reply: its appends and its end are logged by id and length only.
-    const sp = rt.say(reply('s', `${marker} first.`, 't3', { stream: true }))
-    rt.append('s', `${marker} second.`)
-    rt.end('s')
-    assert.equal((await sp).result, 'played')
     const files = []
     const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).forEach((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : e.isFile() && files.push(path.join(d, e.name))))
     walk(appDataDir)
@@ -428,11 +423,10 @@ test('no text in speak.log or any file under appDataDir, before or after a worke
     for (const f of files) assert.ok(!fs.readFileSync(f).includes('Quokka'), `text in ${path.relative(appDataDir, f)}`)
     const evs = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
     assert.ok(['say', 'queued', 'play-start', 'play-end'].every((ev) => evs.some((e) => e.ev === ev && e.id === 'a')))
-    assert.ok(evs.some((e) => e.ev === 'stream-end' && e.id === 's' && e.reason === 'end'), 'the stream end logged')
     const pidBefore = rt.state().workerPid
     w[0].ctx.processes.spawned.find((p) => !p.exited).kill()
     await until(() => rt.state().worker === 'up' && rt.state().workerPid !== pidBefore, 'a new worker')
-    assert.deepEqual(rt.recent().map((r) => r.id), ['s', 'u', 'a'], 'kept in memory and seeded into the new worker')
+    assert.deepEqual(rt.recent().map((r) => r.id), ['u', 'a'], 'kept in memory and seeded into the new worker')
     await until(() => fs.readFileSync(log, 'utf8').includes('"restart"'), 'the restart logged')
     const after = []
     const walk2 = (d) => fs.readdirSync(d, { withFileTypes: true }).forEach((e) => (e.isDirectory() ? walk2(path.join(d, e.name)) : e.isFile() && after.push(path.join(d, e.name))))
@@ -909,83 +903,12 @@ test('after a crash Repeat plays the row with its own voice and speed; Remove cl
   }
 })
 
-test('a streamed reply: its first sentences, then appends (those sent while the worker starts go with the say), then end', { skip, timeout: 20000 }, async () => {
-  const { w, readPlayed, close } = windows(1)
-  const rt = w[0].rt
-  try {
-    // Said before the worker is up: the say waits in pending, and an append meanwhile is folded into it.
-    const p = rt.say(reply('s1', 'One is first.', 't1', { stream: true }))
-    assert.equal(rt.append('s1', 'Two is next.'), true)
-    await until(() => rt.state().worker === 'up', 'connected')
-    await until(() => readPlayed().some((x) => x.id === 's1'), 'the first piece')
-    assert.equal(rt.append('s1', 'Three is third.'), true)
-    assert.equal(rt.end('s1'), true)
-    assert.deepEqual(await p, { result: 'played' })
-    assert.equal(readPlayed().filter((x) => x.id === 's1').map((x) => x.piece).join(' '), 'One is first. Two is next. Three is third.')
-    await until(() => (w[0].events.recent.at(-1) || []).some((r) => r.id === 's1' && r.result === 'played'), 'listed')
-    assert.equal(w[0].events.recent.at(-1).find((r) => r.id === 's1').text, 'One is first. Two is next. Three is third.')
-    // Done: no more appends; an unknown id, an announcement or a say that is not a stream takes none.
-    assert.equal(rt.append('s1', 'Late.'), false)
-    assert.equal(rt.end('nobody'), false)
-    assert.equal((await rt.say({ id: 'm', key: 'k', kind: 'inbox', text: 'Mail.', lang: 'en', voice: 'af_heart', speed: 1, stream: true })).reason, 'bad stream')
-    const plain = rt.say(reply('s2', 'Plain.', 't2'))
-    assert.equal(rt.append('s2', 'More.'), false)
-    assert.equal((await plain).result, 'played')
-  } finally {
-    close()
-  }
-})
-
-test('a window that closes stops its streamed reply still open at the worker another window owns', { skip, timeout: 20000 }, async () => {
-  const { w, appDataDir, close } = windows(2)
-  try {
-    await until(() => w.every((x) => x.rt.state().worker === 'up'), 'both connected')
-    // The window whose worker lost the lock is the one that closes: the worker plays on for the other.
-    const owns = (x) => x.ctx.processes.spawned.some((p) => !p.exited)
-    const guest = w.find((x) => !owns(x))
-    assert.ok(guest, 'one window does not own the worker')
-    const p = guest.rt.say(reply('s1', long(80), 't1', { stream: true }))
-    await until(() => w.some((x) => x.events.playing.some((e) => e.id === 's1' && e.playing)), 's1 playing')
-    guest.rt.close()
-    assert.equal((await p).result, 'stopped')
-    const log = path.join(appDataDir, 'speak.log')
-    const evs = () => fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((e) => e.id === 's1')
-    await until(() => evs().some((e) => e.ev === 'stopped' || e.ev === 'play-end'), 's1 over at the worker')
-    assert.ok(evs().some((e) => e.ev === 'stopped'), JSON.stringify(evs().map((e) => e.ev)))
-  } finally {
-    close()
-  }
-})
-
-test("a streamed reply: the worker's starved and fed reports reach the say's onStarved", { skip, timeout: 20000 }, async () => {
-  const { w, readPlayed, close } = windows(1)
-  const rt = w[0].rt
-  try {
-    const seen = []
-    const p = rt.say(reply('s1', 'One.', 't1', { stream: true }), { onStarved: (on) => seen.push(on) })
-    await until(() => seen.length === 1, 'starved once its text was said')
-    assert.deepEqual(seen, [true])
-    rt.append('s1', 'Two.')
-    await until(() => readPlayed().some((x) => x.id === 's1' && x.piece === 'Two.'), 'the appended piece')
-    assert.equal(seen[1], false)
-    rt.end('s1')
-    assert.deepEqual(await p, { result: 'played' })
-    // A listener that throws is the host's own trouble: the runtime goes on.
-    const q = rt.say(reply('s2', 'Three.', 't1', { stream: true }), { onStarved: () => { throw new Error('boom') } })
-    await until(() => readPlayed().some((x) => x.id === 's2'), 'said')
-    rt.end('s2')
-    assert.equal((await q).result, 'played')
-  } finally {
-    close()
-  }
-})
-
 test('a say waiting for the worker to start is dropped at its hello when another window stopped meanwhile', { skip, timeout: 20000 }, async () => {
   const { w, store, readPlayed, close } = windows(1)
   const rt = w[0].rt
   try {
     // Said while the worker starts: it waits in pending for the hello.
-    const p = rt.say(reply('s1', 'Before the stop.', 't1', { stream: true }))
+    const p = rt.say(reply('s1', 'Before the stop.', 't1'))
     // Another window's Stop or Pause all, before this worker said hello: the shared stamp only.
     await store.set('stoppedAt', Date.now() + 1)
     await until(() => rt.state().worker === 'up', 'connected')
@@ -1000,56 +923,212 @@ test('a say waiting for the worker to start is dropped at its hello when another
   }
 })
 
-test('a streamed reply ended while the worker starts goes as one whole say; a stop of its tab stops it', { skip, timeout: 20000 }, async () => {
-  const { w, readPlayed, close } = windows(1)
-  const rt = w[0].rt
+test('a worker of a newer protocol is never asked to go and is named in the state', { skip, timeout: 20000 }, async () => {
+  const net = require('node:net')
+  const appDataDir = tmp()
+  const L = fakeInstalled(appDataDir)
+  inst.prepareRun(L)
+  const got = []
+  const server = net.createServer((c) => {
+    c.setEncoding('utf8')
+    c.on('data', (d) => {
+      for (const line of d.split('\n').filter(Boolean)) {
+        const m = JSON.parse(line)
+        got.push(m)
+        if (m.op === 'hello') c.write(JSON.stringify({ op: 'hello', protocol: 4, pid: 1, voices: { en: true, ru: false } }) + '\n')
+      }
+    })
+  })
+  await new Promise((r) => server.listen(L.socket, r))
+  const ctx = makeCtx({ appDataDir, store: sharedStore() })
+  const rt = createRuntime(ctx, {}, { facts: FACTS, python: PYTHON, workerArgs: ['--fake-voice', '0.01'], timings: T, playerExists: () => true })
   try {
-    const p = rt.say(reply('s1', 'One.', 't1', { stream: true }))
-    rt.append('s1', 'Two.')
-    rt.end('s1')
-    assert.deepEqual(await p, { result: 'played' })
-    assert.deepEqual(readPlayed().filter((x) => x.id === 's1').map((x) => x.piece), ['One.', 'Two.'])
-    const q = rt.say(reply('s2', 'Waits for more.', 't1', { stream: true }))
-    await until(() => readPlayed().some((x) => x.id === 's2'), 'the first piece')
-    rt.stop({ tabId: 't1' })
-    assert.equal((await q).result, 'stopped')
+    await until(() => got.some((m) => m.op === 'hello'), 'a hello')
+    assert.equal(got.find((m) => m.op === 'hello').protocol, 3)
+    await until(() => /newer Speak/.test(rt.state().error || ''), 'the state names it')
+    assert.ok(!got.some((m) => m.op === 'quit'), 'a newer worker is never asked to go')
   } finally {
-    close()
+    rt.close()
+    await new Promise((r) => server.close(r))
   }
 })
 
-test('a worker of another protocol: an older one is asked to go, a newer one is named in the state', { skip, timeout: 20000 }, async () => {
+/**
+ * An older Speak's worker on the socket (a 0.1.2 window not reloaded yet, protocol 2). hellos and quits count what
+ * it heard; gone() is it exiting: its connections cut and its socket file gone, as a quit worker leaves them.
+ */
+async function olderWorker(socket, { onQuit, pid = 101, dropFirst = false } = {}) {
   const net = require('node:net')
-  for (const theirs of [1, 3]) {
-    const appDataDir = tmp()
-    const L = fakeInstalled(appDataDir)
-    inst.prepareRun(L)
-    const got = []
-    const server = net.createServer((c) => {
-      c.setEncoding('utf8')
-      c.on('data', (d) => {
-        for (const line of d.split('\n').filter(Boolean)) {
-          const m = JSON.parse(line)
-          got.push(m)
-          if (m.op === 'hello') c.write(JSON.stringify({ op: 'hello', protocol: theirs, pid: 1, voices: { en: true, ru: false } }) + '\n')
-          if (m.op === 'quit') c.end()
+  const heard = { hellos: 0, quits: 0 }
+  const conns = new Set()
+  let n = 0
+  const server = net.createServer((c) => {
+    const first = n++ === 0
+    conns.add(c)
+    c.on('close', () => conns.delete(c))
+    c.on('error', () => {})
+    c.setEncoding('utf8')
+    c.on('data', (d) => {
+      for (const line of d.split('\n').filter(Boolean)) {
+        const m = JSON.parse(line)
+        if (m.op === 'hello') {
+          heard.hellos++
+          c.write(JSON.stringify({ op: 'hello', protocol: 2, pid, voices: { en: true, ru: false } }) + '\n')
+          // dropFirst: the first connection goes before the host's quit can reach the worker.
+          if (first && dropFirst) return c.destroy()
         }
-      })
-    })
-    await new Promise((r) => server.listen(L.socket, r))
-    const ctx = makeCtx({ appDataDir, store: sharedStore() })
-    const rt = createRuntime(ctx, {}, { facts: FACTS, python: PYTHON, workerArgs: ['--fake-voice', '0.01'], timings: T, playerExists: () => true })
-    try {
-      await until(() => got.some((m) => m.op === 'hello'), 'a hello')
-      assert.equal(got.find((m) => m.op === 'hello').protocol, 2)
-      if (theirs < 2) await until(() => got.some((m) => m.op === 'quit'), 'the older worker asked to go')
-      else {
-        await until(() => /newer Speak/.test(rt.state().error || ''), 'the state names it')
-        assert.ok(!got.some((m) => m.op === 'quit'), 'a newer worker is never asked to go')
+        if (m.op === 'quit') {
+          heard.quits++
+          if (onQuit) onQuit()
+        }
       }
-    } finally {
-      rt.close()
-      await new Promise((r) => server.close(r))
-    }
+    })
+  })
+  await new Promise((r) => server.listen(socket, r))
+  let up = true
+  const gone = () => {
+    if (!up) return
+    up = false
+    server.close()
+    for (const c of conns) c.destroy()
+    fs.rmSync(socket, { force: true })
+  }
+  onCleanup(gone)
+  return { heard, gone }
+}
+
+test('an older worker is asked to go; once it went, this window starts its own worker and speaks', { skip, timeout: 20000 }, async () => {
+  const appDataDir = tmp()
+  const L = fakeInstalled(appDataDir)
+  inst.prepareRun(L)
+  const old = await olderWorker(L.socket, { onQuit: () => old.gone() })
+  const ctx = makeCtx({ appDataDir, store: sharedStore() })
+  const rt = createRuntime(ctx, {}, { facts: FACTS, python: PYTHON, workerArgs: ['--fake-voice', '0.01'], timings: T, playerExists: () => true })
+  try {
+    await until(() => old.heard.quits === 1, 'the older worker asked to go')
+    await until(() => rt.state().worker === 'up', 'this window\'s worker up')
+    const mine = ctx.processes.spawned.find((p) => !p.exited)
+    assert.ok(mine, 'a worker of this window runs')
+    assert.equal(rt.state().workerPid, mine.pid)
+    assert.equal(rt.state().phase, 'ready')
+    assert.equal((await rt.say(reply('r', 'Taken over.'))).result, 'played')
+    assert.equal(old.heard.quits, 1)
+  } finally {
+    rt.close()
+  }
+})
+
+test('an older worker whose first connection dropped before the quit reached it is asked again, and this window takes over', { skip, timeout: 20000 }, async () => {
+  const appDataDir = tmp()
+  const L = fakeInstalled(appDataDir)
+  inst.prepareRun(L)
+  const old = await olderWorker(L.socket, { dropFirst: true, onQuit: () => old.gone() })
+  const ctx = makeCtx({ appDataDir, store: sharedStore() })
+  const rt = createRuntime(ctx, {}, { facts: FACTS, python: PYTHON, workerArgs: ['--fake-voice', '0.01'], timings: T, playerExists: () => true })
+  try {
+    await until(() => old.heard.hellos >= 2, 'a second connection to the same older worker')
+    await until(() => old.heard.quits === 1, 'the quit reached it this time')
+    await until(() => rt.state().worker === 'up', "this window's worker up")
+    assert.equal(rt.state().phase, 'ready')
+    assert.equal((await rt.say(reply('r', 'Taken over.'))).result, 'played')
+  } finally {
+    rt.close()
+  }
+})
+
+test('an older worker back after its quit is not fought: one quit, a clear status, and this window takes over when it goes', { skip, timeout: 20000 }, async () => {
+  // A staggered reload: this window quit the older worker, then the still-open 0.1.2 window's host won the socket again
+  // and started another. Quitting that one too could go on for good, with nothing said in either window.
+  const appDataDir = tmp()
+  const L = fakeInstalled(appDataDir)
+  inst.prepareRun(L)
+  let second = null
+  const first = await olderWorker(L.socket, {
+    onQuit: () => {
+      first.gone()
+      second = olderWorker(L.socket, { pid: 102 }) // at once: the old window's host is quicker than this one's takeover
+    },
+  })
+  const ctx = makeCtx({ appDataDir, store: sharedStore() })
+  const rt = createRuntime(ctx, {}, { facts: FACTS, python: PYTHON, workerArgs: ['--fake-voice', '0.01'], timings: T, playerExists: () => true })
+  try {
+    await until(() => first.heard.quits === 1, 'the first older worker asked to go')
+    await until(() => second, 'the second older worker')
+    const back = await second
+    await until(() => back.heard.hellos >= 1, 'this window connected to the second one')
+    await sleep(800) // eight polls
+    assert.equal(back.heard.quits, 0, 'the second older worker is never asked to go')
+    assert.equal(rt.state().phase, 'error')
+    assert.match(rt.state().error, /an older Speak window is open: reload it/)
+    assert.equal(ctx.processes.spawned.length, 0, 'no worker of this window meanwhile')
+    // The old window reloaded: its worker goes, and this window takes over.
+    back.gone()
+    await until(() => rt.state().worker === 'up', 'this window\'s worker up')
+    assert.equal(rt.state().phase, 'ready')
+    assert.equal(rt.state().error, undefined)
+    assert.equal((await rt.say(reply('r', 'Taken over.'))).result, 'played')
+  } finally {
+    rt.close()
+  }
+})
+
+test('Russian installed while the English-only worker is up: Russian is not live until the worker with Russian is, and nothing waits', { skip, timeout: 20000 }, async () => {
+  // A Russian say then is refused at once (the host reads it in English, as when Russian is missing), never held for a
+  // worker that may not come: a held say raced Stop, newer replies of its tab and a crash's requeue.
+  const appDataDir = tmp()
+  fakeInstalled(appDataDir)
+  const played = path.join(tmp(), 'played.jsonl')
+  const ctx = makeCtx({ appDataDir, store: sharedStore() })
+  let rt = null
+  let said = null
+  let then = null
+  rt = createRuntime(
+    ctx,
+    {
+      // The first state that says Russian is installed: the poll just asked the English-only worker to go, and it is
+      // still up.
+      onState: (st) => {
+        if (said || !rt || !st.voices.ru) return
+        then = { worker: st.worker, live: st.liveVoices, at: Date.now() }
+        said = rt.say({ id: 'ru1', kind: 'reply', tabId: 't1', text: 'Готово.', lang: 'ru', voice: 'xenia', speed: 1 })
+      },
+    },
+    { facts: FACTS, python: PYTHON, workerArgs: ['--fake-voice', '0.01', '--fake-log', played], timings: T, playerExists: () => true }
+  )
+  try {
+    await until(() => rt.state().worker === 'up', 'the English-only worker up')
+    assert.deepEqual(rt.state().liveVoices, { en: true, ru: false })
+    const englishOnly = rt.state().workerPid
+    fakeInstalled(appDataDir, true)
+    await until(() => said, 'the Russian say')
+    assert.deepEqual([then.worker, then.live], ['up', { en: true, ru: false }])
+    assert.deepEqual(await said, { result: 'failed', reason: 'the Russian voices are not running yet' })
+    assert.ok(Date.now() - then.at < 1000, 'refused at once, never held')
+    await until(() => rt.state().liveVoices.ru === true, 'the worker with Russian up')
+    assert.notEqual(rt.state().workerPid, englishOnly)
+    assert.deepEqual(await rt.say({ id: 'ru2', kind: 'reply', tabId: 't1', text: 'Готово.', lang: 'ru', voice: 'xenia', speed: 1 }), { result: 'played' })
+    const lines = fs.readFileSync(played, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+    assert.deepEqual(lines.map((p) => [p.id, p.lang]), [['ru2', 'ru']])
+  } finally {
+    rt.close()
+  }
+})
+
+test('a Repeat clicked while the worker restarts is stopped by a Stop meanwhile, and never plays', { skip, timeout: 20000 }, async () => {
+  const { rt, ctx, readPlayed } = oneWindow(tmp())
+  try {
+    await until(() => rt.state().worker === 'up', 'up')
+    assert.equal((await rt.say(reply('r1', 'Said before.'))).result, 'played')
+    await until(() => rt.recent().length === 1, 'listed')
+    ctx.processes.spawned.find((p) => !p.exited).kill()
+    await until(() => rt.state().worker !== 'up', 'down')
+    const again = rt.repeat('r1')
+    rt.stop({})
+    await until(() => rt.state().worker === 'up', 'up again', 15000)
+    assert.equal((await again).result, 'stopped')
+    await sleep(200)
+    assert.deepEqual(readPlayed().map((p) => p.id), ['r1'], 'said once, before the restart')
+  } finally {
+    rt.close()
   }
 })

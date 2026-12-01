@@ -90,3 +90,23 @@ test("a voice option: its name, sex, and the accent for English only, from the p
   assert.equal(L.voiceLabel({ id: 'x_new' }, 'en'), 'x_new', 'an entry with no label or sex: its id only')
   assert.equal(L.voiceLabel({ label: 'Eve', sex: 'robot', accent: 'Martian' }, 'en'), 'Eve')
 })
+
+test('a language\'s row: Kokoro voices with the English install; Russian offers its own install on its own', T, () => {
+  const ru = { code: 'ru', name: 'Russian', ownInstall: true }
+  const es = { code: 'es', name: 'Spanish', ownInstall: false }
+  const ready = (r) => ({ phase: 'ready', voices: { en: true, ru: r }, worker: 'up', player: 'afplay' })
+  assert.deepEqual([L.languageRow(es, ready(false)).mode, L.languageRow(es, ready(false)).enabled], ['voice', true])
+  assert.deepEqual([L.languageRow(es, { phase: 'missing' }).mode, L.languageRow(es, { phase: 'missing' }).enabled], ['voice', false])
+  const offer = L.languageRow(ru, ready(false))
+  assert.equal(offer.mode, 'install', 'no setting has to ask for Russian first')
+  assert.match(offer.help, /1\.0 GB more/)
+  assert.match(offer.help, /read by the English voice, which says "the Russian words"/)
+  assert.match(offer.help, /non-commercial/)
+  assert.deepEqual([L.languageRow(ru, ready(true)).mode, L.languageRow(ru, ready(true)).enabled], ['voice', true])
+  assert.match(L.languageRow(ru, { phase: 'missing', voices: { en: false } }).help, /Install the English voices first/)
+  assert.match(L.languageRow(ru, { phase: 'installing', installing: { lang: 'ru' }, voices: { en: true } }).help, /An install is running/)
+  const stopped = L.languageRow(ru, { phase: 'error', error: 'no player', voices: { en: true, ru: false } })
+  assert.equal(stopped.mode, 'later')
+  assert.doesNotMatch(stopped.help, /English voices first/)
+})
+

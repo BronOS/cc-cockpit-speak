@@ -11,24 +11,20 @@ const { createSpeak } = require('../host')
 const SET = require('../lib/settings')
 const { fakeCtx, settle, until } = require('./helpers/fake-ctx')
 const { stubRuntime } = require('./helpers/stub-runtime')
-const { processes } = require('./helpers/processes')
 
 const T = { timeout: 10000 }
-const FAKE = path.join(__dirname, 'fixtures', 'fake-claude')
 const VOICES = { en: [{ id: 'af_heart', label: 'Heart (US, female)' }], ru: [{ id: 'xenia', label: 'Xenia (female)' }] }
 const tab = (tabId, extra = {}) => ({ tabId, status: 'waiting', toggles: ['speak'], ...extra })
 const reply = (tabId, text) => ({ tabId, sessionId: 's-' + tabId, toggle: 'speak', text, truncated: false })
 
-function windowOf(rt, { ctx = {}, procs, spawned = [] } = {}) {
+function windowOf(rt, { ctx = {} } = {}) {
   const f = fakeCtx({ sessions: [tab('a', { name: 'speak-team' })], ...ctx })
-  const spawn = procs ? (argv, o) => (spawned.push(argv), procs.spawn(argv, o)) : undefined
   const speak = createSpeak(f.ctx, {
     createRuntime: rt.createRuntime,
     createAnnouncer: () => ({ dispose() {} }),
     voices: VOICES,
-    ...(spawn ? { spawn, translatorOptions: { bin: FAKE } } : {}),
   })
-  return { f, speak, spawned }
+  return { f, speak }
 }
 
 test('a reply names its project and tab; an announcement is its sentence', T, async () => {
@@ -153,27 +149,21 @@ test('a panel that connects later gets the list the runtime already has, answere
   }
 })
 
-test('Repeat on a translated reply asks the runtime to repeat it: no new claude run', T, async () => {
+test('Repeat on a Russian reply asks the runtime to repeat it: not a new say', T, async () => {
   const rt = stubRuntime({ voices: { en: true, ru: true } }, { keepRecent: true })
-  const procs = processes({ FAKE_CLAUDE_MODE: 'ok' })
-  const w = windowOf(rt, { procs })
+  const w = windowOf(rt)
   try {
-    await w.f.ctx.appStorage.set(SET.KEY, { ...SET.defaults(), translate: { to: 'ru', model: 'haiku', effort: 'default' } })
     await settle()
-    w.f.reply(reply('a', 'The build has started.'))
+    w.f.reply(reply('a', 'Сборка запущена.'))
     await until(() => rt.says().length === 1)
-    const runs = () => w.spawned.filter((a) => a.includes('-p')).length
-    assert.equal(runs(), 1)
     assert.equal(rt.says()[0].lang, 'ru')
     const id = w.f.panelState().recent[0].id
     w.f.panel({ type: 'repeat', id })
     await until(() => w.f.panelPosts.some((p) => p.m.type === 'repeated'))
     assert.deepEqual(rt.repeats(), [id])
-    assert.equal(runs(), 1, 'a repeat runs no claude')
-    assert.equal(rt.says().length, 1, 'and is not a new say')
+    assert.equal(rt.says().length, 1, 'a repeat is not a new say')
   } finally {
     w.speak.dispose()
-    procs.killAll()
   }
 })
 
@@ -406,21 +396,19 @@ test('what was said stays in memory: not in the log, appStorage, ccc speak statu
   }
 })
 
-for (const mode of ['ok', 'fail']) {
-  test('with translation on (claude ' + mode + '), what was said still stays out of the log, appStorage, status and files', T, async () => {
-    const MARK = 'Wombat-Marker-' + mode
+for (const ru of [true, false]) {
+  test('a Russian reply' + (ru ? '' : ' without the Russian voices') + ': what was said still stays out of the log, appStorage, status and files', T, async () => {
+    const MARK = 'Wombat-Marker-' + ru
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'speak-recent-'))
-    const rt = stubRuntime({ voices: { en: true, ru: true } }, { keepRecent: true })
-    const procs = processes({ FAKE_CLAUDE_MODE: mode })
-    const w = windowOf(rt, { ctx: { appDataDir: dir }, procs })
+    const rt = stubRuntime({ voices: { en: true, ru } }, { keepRecent: true })
+    const w = windowOf(rt, { ctx: { appDataDir: dir } })
     try {
-      await w.f.ctx.appStorage.set(SET.KEY, { ...SET.defaults(), translate: { to: 'ru', model: 'haiku', effort: 'default' } })
       await settle()
-      w.f.reply(reply('a', 'The ' + MARK + ' is done.'))
+      w.f.reply(reply('a', 'Готово: ' + MARK + ' собран и проверен.'))
       await until(() => rt.says().length === 1)
-      assert.equal(rt.says()[0].lang, mode === 'ok' ? 'ru' : 'en')
-      assert.equal(w.spawned.filter((a) => a.includes('-p')).length, 1)
-      if (mode === 'fail') assert.ok(w.speak.last.error, 'the failure is in the status')
+      assert.equal(rt.says()[0].lang, ru ? 'ru' : 'en')
+      assert.ok(rt.says()[0].text.includes(MARK))
+      if (!ru) assert.ok(w.speak.last.error, 'the fallback is in the status')
       const status = (await w.f.ccc([])).stdout + (await w.f.ccc(['status', '--json'])).stdout
       const where = {
         log: JSON.stringify(w.f.logs),
@@ -431,41 +419,10 @@ for (const mode of ['ok', 'fail']) {
       for (const [k, v] of Object.entries(where)) assert.ok(!v.includes(MARK), 'the text reached ' + k)
     } finally {
       w.speak.dispose()
-      procs.killAll()
       fs.rmSync(dir, { recursive: true, force: true })
     }
   })
 }
-
-test('each translation logs a start and an end line with the result and ms, never the text; a Repeat logs none', T, async () => {
-  for (const mode of ['ok', 'fail']) {
-    const MARK = 'Platypus-Marker-' + mode
-    const rt = stubRuntime({ voices: { en: true, ru: true } }, { keepRecent: true })
-    const procs = processes({ FAKE_CLAUDE_MODE: mode })
-    const w = windowOf(rt, { procs })
-    try {
-      await w.f.ctx.appStorage.set(SET.KEY, { ...SET.defaults(), translate: { to: 'ru', model: 'haiku', effort: 'default' } })
-      await settle()
-      w.f.reply(reply('a', 'The ' + MARK + ' is done.'))
-      await until(() => rt.says().length === 1)
-      const lines = () => w.f.logs.filter((l) => /translation #\d+ (start|end)/.test(l[1])).map((l) => l[1])
-      const got = lines()
-      assert.equal(got.length, 2, got.join('\n'))
-      assert.match(got[0], /^speak: translation #1 start: reply, haiku\/default, \d+ chars$/)
-      // A reply's end line has its piece count and the time to its first sentence (none when it failed before one).
-      const first = mode === 'ok' ? '\\d+ ms' : 'none'
-      assert.match(got[1], new RegExp('^speak: translation #1 end: ' + (mode === 'ok' ? 'ok' : 'failed') + ', \\d+ ms, 1 piece, first sentence ' + first + '$'))
-      assert.ok(!JSON.stringify(w.f.logs).includes(MARK), 'the text is never logged')
-      w.f.panel({ type: 'repeat', id: w.f.panelState().recent[0].id })
-      await until(() => rt.repeats().length === 1)
-      await settle(10)
-      assert.equal(lines().length, 2, 'a Repeat translates nothing and logs no translation')
-    } finally {
-      w.speak.dispose()
-      procs.killAll()
-    }
-  }
-})
 
 test("Go to tab focuses the reply's own tab, from the runtime's record, and the reading goes on", T, async () => {
   const rt = stubRuntime({}, { keepRecent: true })

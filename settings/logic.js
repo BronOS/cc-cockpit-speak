@@ -95,8 +95,25 @@ function toggleGroup(picked, id, on) {
   return [...set]
 }
 
-const MODEL_LABELS = { haiku: 'Haiku', sonnet: 'Sonnet', opus: 'Opus' }
-const EFFORT_LABELS = { default: 'Default', low: 'Low', medium: 'Medium', high: 'High' }
+/**
+ * A language's row under Languages (lang: { code, name, ownInstall } from the host's list; rt: the runtime's state):
+ * mode 'voice' (pick a voice and Play; enabled once the voices are ready), 'install' (a language with its own install,
+ * Russian, not installed while the English voices are ready: the row offers Install), or 'later' (nothing to do on
+ * the row yet: the English voices first, or an install running). help: the row's text. Russian's install is offered
+ * on its own: no setting asks for it any more, and until it is there Russian text is read by the English voice.
+ */
+function languageRow(lang, rt) {
+  const ready = installView(rt).mode === 'ready'
+  if (!lang || !lang.ownInstall) {
+    return { mode: 'voice', enabled: ready, help: 'Kokoro. Comes with the English voices, nothing more to install. Less natural than the English ones: listen first.' }
+  }
+  if (rt && rt.voices && rt.voices[lang.code]) return { mode: 'voice', enabled: ready, help: 'Silero. Free for personal, non-commercial use.' }
+  const help = 'Silero, 1.0 GB more to install, free for personal, non-commercial use. Until it is installed, ' + lang.name + ' text is read by the English voice, which says "the ' + lang.name + ' words" for it.'
+  if (ready) return { mode: 'install', enabled: false, help }
+  if (rt && rt.phase === 'installing') return { mode: 'later', enabled: false, help: help + ' An install is running.' }
+  if (!(rt && rt.voices && rt.voices.en)) return { mode: 'later', enabled: false, help: help + ' Install the English voices first.' }
+  return { mode: 'later', enabled: false, help }
+}
 
 // English voices differ by accent, so it is named there; for the other languages every voice has the same one.
 const ACCENTS = { US: 'American', British: 'British' }
@@ -122,6 +139,6 @@ function leadOf(text, { min, max }) {
   return n >= min && n <= max ? n : null
 }
 
-const api = { installView, stepsSeen, progressOnly, amountText, tabsOnText, withChange, groupChoices, toggleGroup, leadOf, voiceLabel, MODEL_LABELS, EFFORT_LABELS }
+const api = { installView, stepsSeen, progressOnly, amountText, tabsOnText, withChange, groupChoices, toggleGroup, leadOf, voiceLabel, languageRow }
 if (typeof module === 'object' && module.exports) module.exports = api
 else globalThis.SpeakLogic = api

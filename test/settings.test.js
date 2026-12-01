@@ -5,8 +5,9 @@ const S = require('../lib/settings')
 
 const T = { timeout: 5000 }
 const VOICES = { en: [{ id: 'af_heart' }, { id: 'bm_george' }], ru: [{ id: 'xenia' }, { id: 'aidar' }] }
+const ALL_VOICES = { ...VOICES, es: [{ id: 'ef_dora' }, { id: 'em_alex' }], fr: [{ id: 'ff_siwis' }], it: [{ id: 'if_sara' }, { id: 'im_nicola' }], 'pt-br': [{ id: 'pf_dora' }, { id: 'pm_alex' }], hi: [{ id: 'hf_alpha' }, { id: 'hm_omega' }] }
 
-test('the defaults: Heart, Xenia, 1.05, Now, 2 minutes, translation off, not paused', T, () => {
+test('the defaults: Heart, Xenia, 1.05, Now, 2 minutes, not paused, no translate key', T, () => {
   const d = S.defaults()
   assert.equal(d.voices.en, 'af_heart')
   assert.equal(d.voices.ru, 'xenia')
@@ -15,7 +16,8 @@ test('the defaults: Heart, Xenia, 1.05, Now, 2 minutes, translation off, not pau
   assert.deepEqual(d.inbox, { on: true, groups: ['now'] })
   assert.deepEqual(d.calendar, { on: true, lead: 2 })
   assert.deepEqual(d.autopilot, { on: true })
-  assert.deepEqual(d.translate, { to: 'off', model: 'haiku', effort: 'default' })
+  assert.equal('translate' in d, false)
+  assert.deepEqual(Object.keys(d.voices), ['en', 'ru', 'es', 'fr', 'it', 'pt-br', 'hi'])
   assert.deepEqual(S.check(d, { voices: VOICES }), { ok: true, value: d })
 })
 
@@ -35,9 +37,7 @@ test('check refuses each bad field with a reason', T, () => {
   assert.match(bad({ inbox: { on: true, groups: [], extra: 1 } }).reason, /inbox/)
   assert.match(bad({ calendar: { on: true, lead: 61 } }).reason, /lead time/)
   assert.match(bad({ calendar: { on: true, lead: 1.5 } }).reason, /lead time/)
-  assert.match(bad({ translate: { to: 'de', model: 'haiku', effort: 'default' } }).reason, /translate into/)
-  assert.match(bad({ translate: { to: 'ru', model: 'fable', effort: 'default' } }).reason, /model/)
-  assert.match(bad({ translate: { to: 'ru', model: 'haiku', effort: 'max' } }).reason, /effort/)
+  assert.match(bad({ translate: { to: 'off', model: 'haiku', effort: 'default' } }).reason, /exactly/, 'a page saves no translate any more')
   assert.match(S.check({ ...S.defaults(), extra: true }).reason, /exactly/)
   assert.match(S.check(null).reason, /object/)
   assert.match(S.check([]).reason, /object/)
@@ -58,7 +58,7 @@ test('normalize keeps the good fields and defaults the rest; garbage is the defa
   assert.equal(n.speed, 1.05)
   assert.equal(n.paused, true)
   assert.deepEqual(n.inbox, { on: true, groups: ['rest'] })
-  assert.deepEqual(n.translate, { to: 'ru', model: 'haiku', effort: 'default' })
+  assert.equal('translate' in n, false)
   assert.deepEqual(S.normalize('x'), S.defaults())
   assert.deepEqual(S.normalize(undefined), S.defaults())
 })
@@ -91,17 +91,42 @@ test('the Autopilot switch: checked on a save, a bad stored value is on (the def
   assert.deepEqual(S.normalize({ inbox: { on: false } }).autopilot, { on: true }, 'settings saved before the switch existed: on')
 })
 
-test('the languages: Off and the seven, a saved Russian or Off still valid', T, () => {
-  assert.deepEqual(S.TRANSLATE_TO, ['off', 'en', 'ru', 'es', 'fr', 'it', 'pt-br', 'hi'])
-  for (const to of S.TRANSLATE_TO) assert.equal(S.check({ ...S.defaults(), translate: { to, model: 'haiku', effort: 'default' } }, { voices: VOICES }).ok, true, to)
-})
+// What 0.1.2 stored (the settings page saved the whole object): every field but translate loads as saved, and the
+// next save, normalize's value through check, has no translate key.
+const SAVED_0_1_2 = {
+  voices: { en: 'bm_george', ru: 'aidar', es: 'em_alex', fr: 'ff_siwis', it: 'im_nicola', 'pt-br': 'pm_alex', hi: 'hm_omega' },
+  speed: 1.05,
+  paused: true,
+  inbox: { on: true, groups: ['now', 'rest'] },
+  calendar: { on: false, lead: 5 },
+  autopilot: { on: false },
+  translate: { to: 'off', model: 'haiku', effort: 'default' },
+}
+
+for (const [name, record] of [
+  ['translation off', SAVED_0_1_2],
+  ['translation into Russian', { ...SAVED_0_1_2, translate: { to: 'ru', model: 'sonnet', effort: 'low' } }],
+]) {
+  test(`a 0.1.2 record with ${name} loads with its voices, speed and the rest; the next save drops translate`, T, async () => {
+    const store = new Map([[S.KEY, structuredClone(record)]])
+    const app = { get: async (k) => store.get(k), set: async (k, v) => void store.set(k, v) }
+    const n = await S.load(app, { voices: ALL_VOICES })
+    const { translate, ...rest } = record
+    assert.deepEqual(n, rest)
+    const c = S.check(n, { voices: ALL_VOICES })
+    assert.equal(c.ok, true, c.reason)
+    await S.save(app, { ...c.value, paused: false })
+    assert.equal('translate' in store.get(S.KEY), false)
+    assert.deepEqual(store.get(S.KEY).voices, record.voices)
+  })
+}
 
 test('an old record: enVoice and ruVoice become voices.en and voices.ru; voices wins where both are there', T, () => {
   const old = { enVoice: 'bm_george', ruVoice: 'aidar', speed: 1.1, paused: false, inbox: { on: true, groups: ['now'] }, calendar: { on: true, lead: 2 }, translate: { to: 'ru', model: 'haiku', effort: 'default' } }
   const n = S.normalize(old, { voices: VOICES })
   assert.equal(n.voices.en, 'bm_george')
   assert.equal(n.voices.ru, 'aidar')
-  assert.equal(n.translate.to, 'ru')
+  assert.equal('translate' in n, false)
   assert.equal(S.check(n, { voices: VOICES }).ok, true, 'the migrated record saves as it is')
   assert.equal(S.normalize({ ...old, voices: { en: 'af_heart' } }, { voices: VOICES }).voices.en, 'af_heart')
   assert.equal(S.normalize({ ...old, ruVoice: 'nobody' }, { voices: VOICES }).voices.ru, 'xenia')

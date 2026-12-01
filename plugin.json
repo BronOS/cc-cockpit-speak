@@ -7,7 +7,7 @@
   "access": {
     "sessions": "all-windows"
   },
-  "description": "Reads Claude's replies aloud in the tabs where you switch it on (right-click a Claude tab › Read replies aloud), and announces new Inbox items, upcoming meetings and the tasks Autopilot picks up, with free voices that run on this computer: Kokoro (Apache 2.0) for English, Spanish, French, Italian, Portuguese (Brazil) and Hindi, and Silero for Russian (personal, non-commercial use). Optionally Claude translates first, into the language you pick, with the model you pick. Installs its own private Python and models from its settings page; nothing goes into your system. macOS (Apple silicon) and Linux (x64) desktops. Needs cc-cockpit 0.29.0.",
+  "description": "Reads Claude's replies aloud in the tabs where you switch it on (right-click a Claude tab › Read replies aloud), as written, each with the voice of the language it is written in (detected from the text, on this computer), and announces new Inbox items, upcoming meetings and the tasks Autopilot picks up, with free voices that run on this computer: Kokoro (Apache 2.0) for English, Spanish, French, Italian, Portuguese (Brazil) and Hindi, and Silero for Russian (personal, non-commercial use). Nothing is translated: to hear Russian, ask Claude to answer in Russian. Installs its own private Python and models from its settings page; nothing goes into your system. macOS (Apple silicon) and Linux (x64) desktops. Needs cc-cockpit 0.29.0.",
   "author": "Oleg Bronzov",
   "license": "MIT",
   "contributes": {

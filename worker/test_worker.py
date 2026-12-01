@@ -63,14 +63,10 @@ class Recorder:
         self.events = []
         self.played = []
         self.full = []
-        self.starved = []  # (id, starved) reports to the host, in order
 
     def send(self, conn, msg):
         with self.lock:
-            if msg.get("op") == "starved":
-                self.starved.append((msg["id"], msg["starved"]))
-            else:
-                self.done[msg["id"]] = msg
+            self.done[msg["id"]] = msg
 
     def broadcast(self, msg):
         with self.lock:
@@ -197,6 +193,39 @@ class QueueRules(unittest.TestCase):
         self.assertEqual(self.rec.result("s"), "played")
         self.assertIn(("s", "Hello."), self.rec.played)
 
+    def click_during_a_cut_in(self, click):
+        """A reply plays, two announcements wait, the first cuts in; click() (a Play or a Repeat) comes while it
+        plays. The click must play next: before the second announcement, which waits its turn after it."""
+        self.q.say(say("r", "First piece is a long sentence with many words in it to play for a while. "
+                        + " ".join(["Then more words."] * 6)), None)
+        until(lambda: any(p[0] == "r" for p in self.rec.played), "the reply's first piece")
+        self.q.say(say("m1", "Mail " + " ".join(["word"] * 40) + ".", kind="inbox", tab=None, key="k1"), None)
+        self.q.say(say("m2", "Second mail.", kind="inbox", tab=None, key="k2"), None)
+        until(lambda: any(p[0] == "m1" for p in self.rec.played), "the first announcement cutting in")
+        cid = click()
+        self.assertEqual(self.rec.result("m1"), "replaced")
+        self.assertEqual(self.rec.result("r"), "replaced")
+        self.assertEqual(self.rec.result("m2"), "played")
+        order = [p[0] for p in self.rec.played]
+        self.assertEqual(order[order.index("m1") + 1], cid, order)
+
+    def test_a_sample_clicked_while_an_announcement_cuts_into_a_reply_plays_next(self):
+        def click():
+            self.q.say({"id": "s", "kind": "sample", "text": "", "lang": "en", "voice": "af_heart", "speed": 1.0}, None)
+            return "s"
+        self.click_during_a_cut_in(click)
+        self.assertEqual(self.rec.result("s"), "played")
+
+    def test_a_repeat_clicked_while_an_announcement_cuts_into_a_reply_plays_next(self):
+        self.q.say(say("x", "Said before.", tab="t2"), None)
+        self.rec.result("x")
+
+        def click():
+            self.q.repeat("rep", "x", None)
+            return "x"  # a repeat plays under its row's id; its answer goes to its own id (rep)
+        self.click_during_a_cut_in(click)
+        self.assertEqual(self.rec.result("rep"), "played")
+
     def test_a_piece_the_voice_cannot_say_is_skipped_never_the_rest(self):
         self.q.say(say("a", "One. UNSAYABLE here. Three."), None)
         self.assertEqual(self.rec.result("a"), "played")
@@ -212,247 +241,6 @@ class QueueRules(unittest.TestCase):
         self.q.say(say("a", "Привет.", lang="ru", voice="xenia"), None)
         self.assertEqual(self.rec.result("a"), "failed")
         self.assertIn("Russian", self.rec.done["a"]["reason"])
-
-
-class StreamQueue:
-    """A queue for streamed replies, with the host's connection and the event log (a mixin of the two cases below)."""
-
-    stream_idle = 30.0
-
-    def setUp(self):
-        stream_idle = self.stream_idle
-        self.tmp = tempfile.TemporaryDirectory()
-        self.rec = Recorder()
-        self.events = []
-        self.conn = object()  # the host that said it: only it may append or end
-
-        def log(ev, item=None, **extra):
-            self.events.append((ev, item.id if item else None, extra))
-
-        self.q = w.Queue(w.FakeVoice(0.02, self.tmp.name), w.Player([]), self.rec.send, self.rec.broadcast,
-                         fake_log=self.rec.log, log=log, stream_idle=stream_idle)
-        self.thread = threading.Thread(target=self.q.run, daemon=True)
-        self.thread.start()
-
-    def tearDown(self):
-        self.q.close()
-        self.thread.join(2)
-        self.tmp.cleanup()
-
-    def open(self, id="a", text="One.", tab="t1"):
-        self.q.say(say(id, text, tab=tab, stream=True), self.conn)
-        until(lambda: any(p[0] == id for p in self.rec.played), "the first piece of " + id)
-
-    def said(self, id="a"):
-        return [p[1] for p in self.rec.played if p[0] == id]
-
-
-class Streams(StreamQueue, unittest.TestCase):
-    """A reply whose translation is still being written: say with stream, then append and end from the same host."""
-
-    def test_an_open_item_plays_appended_text_in_order_then_ends(self):
-        self.open("a", "One is first.")
-        self.q.append("a", "Two is next. Three is third.", self.conn)
-        self.q.append("a", "Four is last.", self.conn)
-        self.q.end("a", self.conn)
-        self.assertEqual(self.rec.result("a"), "played")
-        self.assertEqual(" ".join(self.said()), "One is first. Two is next. Three is third. Four is last.")
-        self.assertEqual(self.said()[0], "One is first.")
-        ends = [e for e in self.events if e[0] == "stream-end"]
-        self.assertEqual(ends, [("stream-end", "a", {"reason": "end", "appends": 2})])
-
-    def test_it_waits_for_more_text_without_holding_the_lock(self):
-        self.open("a", "One.")
-        time.sleep(0.3)  # said all it has: waiting
-        self.assertNotIn("a", self.rec.done)
-        self.assertTrue(self.q.cv.acquire(timeout=0.5), "the queue's lock is free while the item waits")
-        self.q.cv.release()
-        self.q.append("a", "Two.", self.conn)
-        until(lambda: "Two." in self.said(), "the appended piece")
-        self.assertNotIn("a", self.rec.done)
-        self.q.end("a", self.conn)
-        self.assertEqual(self.rec.result("a"), "played")
-        self.assertEqual(self.said(), ["One.", "Two."])
-
-    def test_the_host_hears_when_the_voice_is_starved_and_when_it_is_fed(self):
-        self.open("a", "One.")
-        until(lambda: self.rec.starved == [("a", True)], "a starved report")
-        self.q.append("a", "Two.", self.conn)
-        until(lambda: "Two." in self.said(), "the appended piece")
-        until(lambda: self.rec.starved[:2] == [("a", True), ("a", False)], "a fed report")
-        until(lambda: len(self.rec.starved) == 3, "starved again after Two.")
-        self.q.end("a", self.conn)
-        self.assertEqual(self.rec.result("a"), "played")
-        self.assertEqual(self.rec.starved, [("a", True), ("a", False), ("a", True), ("a", False)])
-
-    def test_no_starved_report_between_pieces_while_text_is_queued(self):
-        self.q.say(say("a", "One is first. " + " ".join(["Two goes on and on."] * 30), stream=True), self.conn)
-        until(lambda: len(self.said()) >= 2, "two pieces said")
-        until(lambda: self.rec.starved, "starved once all of it was said")
-        self.assertEqual(self.rec.starved, [("a", True)], "starved only after the last piece, never between two")
-        self.q.end("a", self.conn)
-        self.assertEqual(self.rec.result("a"), "played")
-
-    def test_a_starved_report_is_checked_under_the_lock_against_text_that_just_came(self):
-        # The play thread sees the next piece waiting for text, then text is appended before its report goes: the
-        # report must not go (the voice is about to have text).
-        entered, appended = threading.Event(), threading.Event()
-        real = self.q._starve
-
-        def late(*a, **k):
-            if not entered.is_set():
-                entered.set()
-                appended.wait(2)
-            return real(*a, **k)
-
-        self.q._starve = late
-        self.open("a", "One.")
-        self.assertTrue(entered.wait(2), "the play thread went to report")
-        self.q.append("a", "Two.", self.conn)
-        appended.set()
-        until(lambda: "Two." in self.said(), "the appended piece")
-        self.assertNotIn(("a", True), self.rec.starved[:1], self.rec.starved)
-        self.q.end("a", self.conn)
-        self.assertEqual(self.rec.result("a"), "played")
-
-    def test_an_announcement_cutting_in_while_it_starves_takes_the_report_back_until_it_is_over(self):
-        self.open("a", "One.")
-        until(lambda: self.rec.starved == [("a", True)], "starved")
-        self.q.say(say("m", "Mail from Anna.", kind="inbox", tab=None, key="k1"), None)
-        self.assertEqual(self.rec.result("m"), "played")
-        until(lambda: len(self.rec.starved) >= 3, "starved again after the announcement")
-        self.assertEqual(self.rec.starved[:3], [("a", True), ("a", False), ("a", True)])
-        self.q.end("a", self.conn)
-        self.assertEqual(self.rec.result("a"), "played")
-
-    def test_a_player_failure_ends_the_open_item_and_leaves_no_thread_waiting_for_text(self):
-        class Failing(w.Player):
-            def play(self, path, cancelled, item):
-                return "the player failed"
-
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        rec = Recorder()
-        q = w.Queue(w.FakeVoice(0.01, tmp.name), Failing([]), rec.send, rec.broadcast, stream_idle=30.0)
-        t = threading.Thread(target=q.run, daemon=True)
-        t.start()
-        self.addCleanup(lambda: (q.close(), t.join(2)))
-        before = set(threading.enumerate())
-        q.say(say("x", "One.", stream=True), self.conn)
-        self.assertEqual(rec.result("x"), "failed")
-        until(lambda: not [th for th in threading.enumerate() if th not in before and th.is_alive()], "its threads gone")
-
-    def test_a_reply_never_streamed_gets_no_starved_report(self):
-        self.q.say(say("w", "One. Two."), self.conn)
-        self.assertEqual(self.rec.result("w"), "played")
-        self.assertEqual(self.rec.starved, [])
-
-    def test_end_with_nothing_more(self):
-        self.q.say(say("a", "Only one. And a second.", stream=True), self.conn)
-        self.q.end("a", self.conn)
-        self.assertEqual(self.rec.result("a"), "played")
-        self.assertEqual(self.said(), ["Only one.", "And a second."])
-
-    def test_stop_while_it_waits_ends_it_at_once(self):
-        self.open("a", "One.")
-        time.sleep(0.2)
-        t0 = time.monotonic()
-        self.q.stop(tab="t1")
-        self.assertEqual(self.rec.result("a"), "stopped")
-        self.assertLess(time.monotonic() - t0, 1.0)
-        self.q.append("a", "Too late.", self.conn)  # taken by nobody
-        time.sleep(0.1)
-        self.assertEqual(self.said(), ["One."])
-
-    def test_a_newer_reply_of_the_tab_replaces_it_while_it_waits(self):
-        self.open("a", "One.")
-        time.sleep(0.2)
-        self.q.say(say("b", "Newer."), self.conn)
-        self.assertEqual(self.rec.result("a"), "replaced")
-        self.assertEqual(self.rec.result("b"), "played")
-
-    def test_close_while_it_waits(self):
-        self.open("a", "One.")
-        time.sleep(0.2)
-        self.q.close()
-        self.assertEqual(self.rec.result("a"), "stopped")
-
-    def test_an_announcement_cuts_in_while_it_waits_then_the_reply_goes_on(self):
-        self.open("a", "One.")
-        self.q.say(say("m", "Mail from Anna.", kind="inbox", tab=None, key="k1"), None)
-        self.assertEqual(self.rec.result("m"), "played")
-        self.assertNotIn("a", self.rec.done)
-        self.q.append("a", "Two.", self.conn)
-        self.q.end("a", self.conn)
-        self.assertEqual(self.rec.result("a"), "played")
-        self.assertEqual([p[1] for p in self.rec.played], ["One.", "Mail from Anna.", "Two."])
-
-    def test_only_its_own_host_appends_and_only_while_open(self):
-        self.open("a", "One.")
-        self.q.append("a", "From another window.", object())
-        self.q.end("a", object())
-        time.sleep(0.2)
-        self.assertNotIn("a", self.rec.done)
-        self.q.end("a", self.conn)
-        self.assertEqual(self.rec.result("a"), "played")
-        self.q.append("a", "After the end.", self.conn)
-        time.sleep(0.1)
-        self.assertEqual(self.said(), ["One."])
-
-    def test_its_host_going_ends_it(self):
-        self.open("a", "One.")
-        self.q.conn_gone(self.conn)
-        self.assertEqual(self.rec.result("a"), "played")
-        self.assertIn(("stream-end", "a", {"reason": "the host went", "appends": 0}), self.events)
-
-    def test_recent_lists_the_whole_text_and_repeat_says_it_all(self):
-        self.open("a", "One.")
-        self.q.append("a", "Two.", self.conn)
-        self.q.end("a", self.conn)
-        self.assertEqual(self.rec.result("a"), "played")
-        row = self.q.recent_message()["list"][0]
-        self.assertEqual((row["id"], row["text"]), ("a", "One. Two."))
-        self.q.repeat("r1", "a", None)
-        self.assertEqual(self.rec.result("r1"), "played")
-        self.assertEqual(self.said(), ["One.", "Two.", "One.", "Two."])
-
-    def test_a_stream_is_a_reply_only(self):
-        self.assertEqual(w.valid_say(say("x", "Mail.", kind="inbox", tab=None, stream=True)), "bad stream")
-        self.assertEqual(w.valid_say(say("x", "One.", stream="yes")), "bad stream")
-        self.assertIsNone(w.valid_say(say("x", "One.", stream=True)))
-        self.assertIsNone(w.valid_say(say("x", "One.", stream=False)))
-
-
-class StreamIdle(StreamQueue, unittest.TestCase):
-    stream_idle = 0.6
-
-    def test_an_open_item_with_no_text_for_the_idle_bound_ends_itself(self):
-        t0 = time.monotonic()
-        self.open("a", "One.")
-        self.assertEqual(self.rec.result("a"), "played")
-        self.assertGreaterEqual(time.monotonic() - t0, 0.6)
-        end = [e for e in self.events if e[0] == "stream-end"]
-        self.assertEqual(end, [("stream-end", "a", {"reason": "no text from the host for 0.6 s", "appends": 0})])
-        self.assertEqual(self.said(), ["One."])
-
-    def test_a_slow_host_while_the_voice_is_still_busy_is_not_cut(self):
-        # 40 words play for about 0.8 s; the next text comes 1 s after the say, past the 0.6 s bound but while the
-        # voice still had text: the bound counts only while the voice is starved.
-        self.open("a", " ".join(["Word."] * 40))
-        time.sleep(0.9)
-        self.q.append("a", "Late.", self.conn)
-        self.q.end("a", self.conn)
-        self.assertEqual(self.rec.result("a"), "played")
-        self.assertEqual(self.said()[-1], "Late.")
-        self.assertEqual([e for e in self.events if e[0] == "stream-end"][0][2]["reason"], "end")
-
-    def test_each_append_restarts_the_idle_clock(self):
-        self.open("a", "One.")
-        for word in ("Two.", "Three.", "Four."):  # 0.75 s in all, past the 0.6 s bound, each well inside it
-            time.sleep(0.25)
-            self.q.append("a", word, self.conn)
-        self.assertEqual(self.rec.result("a"), "played")
-        self.assertEqual(self.said(), ["One.", "Two.", "Three.", "Four."])
 
 
 class Autopilot(unittest.TestCase):
@@ -669,6 +457,75 @@ class Deadlines(unittest.TestCase):
         self.assertEqual(rec.result("a"), "failed")
         self.assertEqual(rec.done["a"]["reason"], "the voice took too long")
         self.assertEqual(rec.result("b"), "played")
+
+    def test_a_piece_deadline_counts_from_its_synth_start_not_from_the_wait_for_it(self):
+        # The next piece is made while the one before it plays: a hung synth of it started then, so its deadline runs
+        # out during that 2 s piece and the item fails as soon as the piece is over, never a whole deadline later.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        rec = Recorder()
+        q = w.Queue(w.FakeVoice(0.04, tmp.name), w.Player([]), rec.send, rec.broadcast, fake_log=rec.log,
+                    synth_timeout=1.0)
+        t = threading.Thread(target=q.run, daemon=True)
+        t.start()
+        self.addCleanup(lambda: (q.close(), t.join(2)))
+        q.say(say("a", " ".join(["word"] * 50) + ". Then it HANGS."), None)  # 50 words: 2 s of the first piece
+        until(lambda: rec.played, "the first piece playing")
+        t0 = time.monotonic()
+        self.assertEqual(rec.result("a"), "failed")
+        self.assertEqual(rec.done["a"]["reason"], "the voice took too long")
+        self.assertLess(time.monotonic() - t0, 2.6)  # about 2 s; counted from the wait it would be about 3 s
+
+    def slow_queue(self, seconds_per_word):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        rec = Recorder()
+        q = w.Queue(w.FakeVoice(seconds_per_word, tmp.name), w.Player([]), rec.send, rec.broadcast, fake_log=rec.log,
+                    synth_timeout=1.0)
+        t = threading.Thread(target=q.run, daemon=True)
+        t.start()
+        self.addCleanup(lambda: (q.close(), t.join(2)))
+        return q, rec, tmp.name
+
+    def test_a_piece_made_past_its_deadline_while_the_one_before_played_is_refused_and_removed(self):
+        # The next piece (SLOWS: 1.5 s, over the 1 s deadline) is done before the 2.5 s piece before it ends: it came
+        # too late all the same, and its file goes.
+        q, rec, tmp = self.slow_queue(0.05)
+        q.say(say("a", " ".join(["word"] * 50) + ". It SLOWS here."), None)
+        self.assertEqual(rec.result("a"), "failed")
+        self.assertEqual(rec.done["a"]["reason"], "the voice took too long")
+        self.assertNotIn("It SLOWS here.", [p[1] for p in rec.played])
+        until(lambda: not [f for f in os.listdir(tmp) if f.endswith(".wav")], "no piece left in tmp")
+
+    def test_a_piece_that_lands_after_its_deadline_ran_out_leaves_no_file(self):
+        q, rec, tmp = self.slow_queue(0.01)
+        q.say(say("a", "Short. It SLOWS here."), None)
+        self.assertEqual(rec.result("a"), "failed")
+        time.sleep(1.0)  # the piece lands 1.5 s after its synth began, past the 1 s deadline the item failed at
+        self.assertEqual([f for f in os.listdir(tmp) if f.endswith(".wav")], [])
+
+    def test_a_stop_while_the_voice_still_loads_answers_at_once(self):
+        # A cold load (180 s at most) blocked the play thread: a Stop or a Play then waited for the load to end.
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "kokoro-v1.0.onnx").write_bytes(b"")
+            rec = Recorder()
+            q = w.Queue(w.Voices(d, False, d), w.Player([]), rec.send, rec.broadcast)  # never preloaded
+            t = threading.Thread(target=q.run, daemon=True)
+            t.start()
+            old = w.LOAD_TIMEOUT
+            w.LOAD_TIMEOUT = 4.0
+            try:
+                q.say(say("a", "Hello."), None)
+                until(lambda: q.current, "a taken to play")
+                t0 = time.monotonic()
+                q.stop(id="a")
+                self.assertEqual(rec.result("a"), "stopped")
+                self.assertLess(time.monotonic() - t0, 1.0)
+                self.assertNotIn("en", q.voice.load_timed_out, "a stop is not a load that timed out")
+            finally:
+                q.close()
+                t.join(5)
+                w.LOAD_TIMEOUT = old
 
     def test_a_stop_while_the_next_piece_hangs_never_waits_for_it(self):
         q, rec = self.run_queue(w.Player([]))  # the app's 60 s per piece
@@ -1136,27 +993,6 @@ class Process(unittest.TestCase):
         self.assertEqual(done["result"], "played")
         a = next(r for r in rows[-1] if r["id"] == "a")
         self.assertEqual(a["label"], "Reply " + chr(0xFFFD))
-
-    def test_a_streamed_reply_over_the_socket_takes_only_its_own_hosts_appends(self):
-        self.start()
-        _, a = self.client()
-        _, b = self.client()
-
-        def send(f, msg):
-            f.write((json.dumps(msg) + "\n").encode())
-            f.flush()
-
-        send(a, {"op": "say", **say("s1", "One.", stream=True)})
-        send(b, {"op": "append", "id": "s1", "text": "Not yours."})
-        send(b, {"op": "end", "id": "s1"})
-        send(a, {"op": "append", "id": "s1", "text": "Two."})
-        send(a, {"op": "end", "id": "s1"})
-        self.assertEqual(self.read_until(a, lambda m: m.get("op") == "done")["result"], "played")
-        pieces = [json.loads(l)["piece"] for l in Path(self.log).read_text().splitlines()]
-        self.assertEqual(pieces, ["One.", "Two."])
-        send(a, {"op": "say", **say("s2", "Mail.", kind="inbox", tab=None, stream=True)})
-        done = self.read_until(a, lambda m: m.get("op") == "done")
-        self.assertEqual((done["id"], done["result"], done["reason"]), ("s2", "failed", "bad stream"))
 
     def test_the_socket_is_private(self):
         self.start()

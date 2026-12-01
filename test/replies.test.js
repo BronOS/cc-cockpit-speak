@@ -6,7 +6,7 @@ const { createReplies } = require('../lib/replies')
 const T = { timeout: 5000 }
 const tab = (tabId, status, toggles) => ({ tabId, status, ...(toggles ? { toggles } : {}) })
 
-test('a newer reply makes the older one stale and aborts its translation', T, () => {
+test('a newer reply makes the older one stale and aborts it', T, () => {
   const r = createReplies()
   r.sessions([tab('a', 'waiting', ['speak'])])
   const one = r.begin('a')

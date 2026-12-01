@@ -1,27 +1,25 @@
 'use strict'
 // Speak's host: what is said and when. Claude's replies come from the app (ctx.sessions.onReply), only from tabs
 // where the person switched "Read replies aloud" on (core keeps that switch and delivers nothing else); new Inbox
-// items and upcoming meetings come through lib/announce.js. Each text is cleaned for speech (lib/clean.js),
-// translated when the person asked for it (lib/translate.js), and handed to the voice runtime (lib/runtime.js:
-// the one worker for the app, its queue, the player). A translated reply is handed over sentence by sentence while
-// the translation is written; an announcement (one sentence) once it is translated. The settings page and ccc speak
-// are here too.
+// items and upcoming meetings come through lib/announce.js. Each text is read as written, in its own language: the
+// language is detected from the text (lib/detect.js), the text is cleaned for speech in that language (lib/clean.js),
+// and handed whole to the voice runtime (lib/runtime.js: the one worker for the app, its queue, the player) with the
+// person's voice for that language. Nothing is translated (0.2.0). The settings page and ccc speak are here too.
 //
 // Rules this file keeps:
 //  - Never a say without an event: a reply only from onReply, an announcement only from the announcer.
 //  - Server mode (ctx.serverMode): the speakers are the server's, so nothing starts: no runtime, no announcer, and
 //    the page and ccc speak say why.
 //  - Stale work is never said: a newer reply, a turn start, Speak switched off, a marker click, the tab closing,
-//    Pause all or ccc speak stop each make the pending reply stale (lib/replies.js) and kill its translation.
+//    Pause all or ccc speak stop each make the pending reply stale (lib/replies.js), so it is never said.
 //    Pause all and ccc speak stop are app-wide: the time of the last stop is in appStorage, and work started
 //    before it is dropped in every window.
 //  - Settings are read from appStorage on every use (lib/settings.js): another window may have saved since.
 //  - Nothing here throws into the app: every listener catches and records the error for the status.
 
 const crypto = require('node:crypto')
-const { toSpeech, limitSpeech } = require('./lib/clean')
-const { createTranslator, MODELS, EFFORTS } = require('./lib/translate')
-const { translateReply } = require('./lib/pieces')
+const { toSpeech, prose, limitSpeech } = require('./lib/clean')
+const { detectLang, scriptLang } = require('./lib/detect')
 const SET = require('./lib/settings')
 const { createReplies, TOGGLE } = require('./lib/replies')
 const CLI = require('./lib/cli')
@@ -66,7 +64,7 @@ function unavailableReason(st) {
 }
 
 /**
- * createSpeak(ctx, deps): deps are for tests (createRuntime, createAnnouncer, voices, spawn); the app passes none
+ * createSpeak(ctx, deps): deps are for tests (createRuntime, createAnnouncer, voices); the app passes none
  * and the real modules are loaded.
  */
 function createSpeak(ctx, deps = {}) {
@@ -94,7 +92,7 @@ function createSpeak(ctx, deps = {}) {
   const serverMode = ctx.serverMode === true
   // Test mode is the runtime's (a test-mode.json in the plugin's data folder makes the worker record pieces instead
   // of playing them); the host only says so. Nothing here reads an environment variable: the app starts plugin hosts
-  // with an allow-listed env, and a switch naming a claude to run would let any same-user writer pick the binary.
+  // with an allow-listed env.
   const testMode = () => {
     const st = state()
     return !!st && st.testMode === true
@@ -196,7 +194,8 @@ function createSpeak(ctx, deps = {}) {
   }
 
   let groupsCache = null
-  // The page's language list: code, name and whether it has its own install (the page keeps no copy).
+  // The page's language list: code, name and whether it has its own install (the page keeps no copy): a voice row
+  // each, and Russian's Install.
   const LANGUAGES = LANG.LANGUAGES.map((l) => ({ code: l.code, name: l.name, ownInstall: LANG.ownInstall(l.code) }))
   async function stateMessage({ withGroups = false } = {}) {
     if (withGroups) groupsCache = await inboxGroups()
@@ -210,8 +209,6 @@ function createSpeak(ctx, deps = {}) {
       voices: voices(),
       groups: groupsCache,
       tabsOn: replies.onCount(),
-      models: MODELS,
-      efforts: EFFORTS,
       speed: SET.SPEED,
       lead: SET.LEAD,
       lastError: last.error,
@@ -245,8 +242,8 @@ function createSpeak(ctx, deps = {}) {
         const before = await fresh()
         const c = SET.check(m.settings, { voices: voices() })
         if (!c.ok) return refuse(c.reason)
-        // A language with its own install (Russian) may be picked before it is installed: its row then offers
-        // Install, and until then the original text is spoken.
+        // A voice of a language with its own install (Russian) may be picked before it is installed: its row offers
+        // Install, and until then Russian text is read by the English voice.
         await SET.save(ctx.appStorage, c.value)
         cached = c.value
         if (c.value.paused && !before.paused) await stopAll()
@@ -574,9 +571,6 @@ function createSpeak(ctx, deps = {}) {
 
   // ---- what is said ----
 
-  const spawn = deps.spawn || (ctx.processes && typeof ctx.processes.spawn === 'function' ? (argv, o) => ctx.processes.spawn(argv, o) : null)
-  const translator = spawn ? createTranslator({ spawn, cwd: ctx.appDataDir, ...(deps.translatorOptions || {}) }) : null
-
   /** Work started at startedAt may still be said: not paused, and no stop (any window) since it started. */
   async function stillWanted(startedAt) {
     const s = await fresh()
@@ -592,55 +586,35 @@ function createSpeak(ctx, deps = {}) {
   }
 
   /**
-   * What the settings ask for markdown (a reply) or a sentence (an announcement): { en } to say it in English, or
-   * { en, to, source } to translate source into to (en is then the fallback); null when there is nothing to say.
-   * A translation that cannot run says why in the status, and English is said.
+   * What to say for markdown (a reply) or a sentence (an announcement): { text, lang, voice }, or null when nothing is
+   * left to say. The language is the text's own (lib/detect.js), detected from prose() (code, paths and URLs never
+   * vote) before the cleanup, which keeps that language's letters and says its notes in it. An announcement takes the
+   * script rule alone (scriptLang): its template is English (lib/announce.js), and a Spanish mail subject would hand
+   * "Mail from" to the Spanish voice. A language whose voices are not installed (Russian before its own install) is
+   * read by the English voice instead, its Cyrillic said as "the Russian words", and the status says why.
    */
-  function planFor(markdown, s, { truncated = false } = {}) {
-    const english = limitSpeech(toSpeech(markdown), { truncated }).text
-    if (!english.trim()) return null
-    const en = { text: english, lang: 'en', voice: s.voices.en }
-    const to = s.translate.to
-    if (to === 'off' || !LANG.CODES.includes(to)) return { en }
+  function planFor(markdown, s, { truncated = false, announcement = false } = {}) {
+    let lang = (announcement ? scriptLang : detectLang)(prose(markdown))
     const st = state()
-    if (LANG.ownInstall(to) && !(st && st.voices && st.voices[to])) {
-      fail('translation: the ' + LANG.nameOf(to) + ' voices are not installed; spoke the original text')
-      return { en }
+    const installed = !!(st && st.voices && st.voices[lang])
+    // Live: the worker connected now can say it. Right after the Russian install the worker up has no Silero and is
+    // being replaced; the runtime refuses a Russian say then (nothing waits), so the reply is read in English, not
+    // lost. A state with no liveVoices (an older runtime) counts the install alone.
+    const live = installed && !(st.liveVoices && st.liveVoices[lang] === false)
+    if (LANG.ownInstall(lang) && !live) {
+      const why = 'the ' + LANG.nameOf(lang) + ' voices are ' + (installed ? 'not running yet' : 'not installed (Settings › Plugins › Speak)') + '; read with the English voice'
+      // Once while it stands: every Russian reply would write the same line to the log and push both pages again.
+      if (last.error !== cut(why, MAX_ERROR)) fail(why)
+      lang = 'en'
     }
-    if (!translator) {
-      fail('translation: this app cannot run claude for a plugin (no ctx.processes); spoke the original text')
-      return { en }
-    }
-    return { en, to, source: limitSpeech(toSpeech(markdown, { keepRussian: true }), { truncated }).text }
-  }
-
-  // One line at the start and one at the end of each translation (ccc plugin logs bronos.speak): the kind, the model,
-  // the length, the time and, for a reply, the time to its first sentence; never the text. A Repeat replays what was
-  // said and translates nothing.
-  let translations = 0
-  function logStart(kind, s, source) {
-    const n = ++translations
-    log.info(`speak: translation #${n} start: ${kind}, ${s.translate.model}/${s.translate.effort}, ${source.length} chars`)
-    return n
-  }
-
-  /**
-   * An announcement's text, in the language the settings ask for: { text, lang, voice } or null (nothing to say, or
-   * cancelled). One sentence: translated whole, then said. A failed translation speaks English and says why.
-   */
-  async function prepare(markdown, s, signal, { kind, startedAt = Date.now() }) {
-    const p = planFor(markdown, s)
-    if (!p || !p.to) return p && p.en
-    const n = logStart(kind, s, p.source)
-    const t0 = Date.now()
-    const gate = () => stillWanted(startedAt) // another window's stop, read before each spawn
-    const r = await translator.translate(p.source, { to: p.to, model: s.translate.model, effort: s.translate.effort, signal, gate })
-    const result = r.ok ? 'ok' : r.reason === 'cancelled' || (signal && signal.aborted) ? 'cancelled' : 'failed'
-    log.info(`speak: translation #${n} end: ${result}, ${Date.now() - t0} ms`)
-    if (r.ok) return { text: r.text, lang: p.to, voice: s.voices[p.to] }
-    if (r.reason === 'cancelled' || (signal && signal.aborted)) return null
-    fail('translation: ' + r.reason + '; spoke the original text')
-    return p.en
+    if (typeof s.voices[lang] !== 'string') lang = 'en' // a voice list without that language (an older pins file)
+    // Nothing sayable (empty, or a script no voice reads, its punctuation dropped too): nothing at all, not even the
+    // "rest is on screen" a cut reply would end with.
+    const paras = toSpeech(markdown, { lang })
+    if (!paras.length) return null
+    const text = limitSpeech(paras, { truncated, lang }).text
+    if (!text.trim()) return null
+    return { text, lang, voice: s.voices[lang] }
   }
 
   async function onReply(r) {
@@ -660,116 +634,18 @@ function createSpeak(ctx, deps = {}) {
         stamp: t.stamp,
         speed: s.speed,
       }
-      if (p.to) return await streamReply(r.tabId, t, s, p, base, startedAt)
-      await sayWhole(r.tabId, t, p.en, base, startedAt)
+      await sayWhole(r.tabId, t, p, base, startedAt)
     } catch (e) {
       fail('reply: ' + why(e))
     }
   }
 
-  /** A reply said whole (English, or the English fallback of a translation), unless it went stale meanwhile. */
+  /** A reply said whole, unless it went stale meanwhile. */
   async function sayWhole(tabId, t, plan, base, startedAt) {
     if (!(await stillWanted(startedAt)) || !replies.current(tabId, t.gen)) return
     replies.settle(tabId, t.gen)
     const res = await runtime.say({ ...base, id: crypto.randomUUID(), text: plan.text, lang: plan.lang, voice: plan.voice })
     noteResult('reply', res)
-  }
-
-  /**
-   * A translated reply, said sentence by sentence as the translation is written: the first sentences start the item
-   * at the worker (say with stream), later ones are appended to it, and it is ended once the translation is over.
-   * Before its first sentence a failure (or no sentence within 30 s) speaks the English original, as a one-shot
-   * translation did; after it, a failure or a stall stops the reading there (the item ends with what it has).
-   * Everything that makes a reply stale aborts the run (its claude killed): t.signal, which a newer reply, the
-   * tab's next turn, a stop or Pause all abort; and the item itself ending first (replaced, stopped, a Stop click).
-   * The reply is settled only once the stream is over, so a turn start until then still kills the run.
-   */
-  async function streamReply(tabId, t, s, p, base, startedAt) {
-    if (t.signal.aborted) return
-    const id = crypto.randomUUID()
-    const run = new AbortController()
-    const onStale = () => run.abort()
-    t.signal.addEventListener('abort', onStale, { once: true })
-    let said = null // runtime.say's promise, once the item started
-    let over = false // the worker answered the item (played, replaced, stopped): nothing of it is left to stop
-    let job = null
-    // Hand-overs one at a time, in order: the first awaits stillWanted and starts the item, and an append must never
-    // overtake it.
-    let chain = Promise.resolve()
-    const deliver = async (text) => {
-      if (run.signal.aborted) return
-      if (said) {
-        if (replies.current(tabId, t.gen)) runtime.append(id, text)
-        return
-      }
-      if (!replies.current(tabId, t.gen) || !(await stillWanted(startedAt)) || !replies.current(tabId, t.gen) || run.signal.aborted) {
-        return run.abort()
-      }
-      // The worker says when the voice has said all it got and waits: the reply's stall counts only then.
-      const onStarved = (on) => job && job.starved(on)
-      said = Promise.resolve(runtime.say({ ...base, id, text, lang: p.to, voice: s.voices[p.to], stream: true }, { onStarved }))
-      if (job) job.spoken() // the first-speech clock ran through the stop check above; it stops at the say
-      said.then(
-        (res) => {
-          over = true
-          noteResult('reply', res)
-          run.abort() // the item is over (said, replaced, stopped): nothing more of it is wanted
-        },
-        (e) => fail('reply: ' + why(e))
-      )
-    }
-    const n = logStart('reply', s, p.source)
-    const t0 = Date.now()
-    let r
-    let stale = false // the reply went stale before its translation ended (read before this function aborts run itself)
-    try {
-      // In pieces translated side by side, handed over in order (lib/pieces.js); one --help check for all of them.
-      job = translateReply(translator, p.source, {
-        to: p.to,
-        model: s.translate.model,
-        effort: s.translate.effort,
-        signal: run.signal,
-        onText: (text) => {
-          chain = chain.then(() => deliver(text)).catch((e) => fail('reply: ' + why(e)))
-        },
-        // What the reminder left in Latin letters or digits, said as words before the voice gets it (Russian).
-        fix: translator.canFix(p.to) ? (kept, o) => translator.fixWords(kept, o) : undefined,
-        // Read before each claude spawn: a Stop or Pause all in another window reaches this one only by the stamp.
-        gate: async () => replies.current(tabId, t.gen) && (await stillWanted(startedAt)),
-        confirmSpeech: true,
-        ...(deps.pieceOptions || {}),
-      })
-      r = await job.done
-      stale = run.signal.aborted
-      // Failed with nothing said (the first-speech bound among the reasons): a hand-over still in its stop check must
-      // not start the item after the English original.
-      if (!r.ok && !said) run.abort()
-      await chain
-    } finally {
-      t.signal.removeEventListener('abort', onStale)
-    }
-    const cancelled = !r.ok && (r.reason === 'cancelled' || stale)
-    // Counts and times only, never the text. first sentence: to the first text handed to the voice.
-    const first = r.firstMs === null ? 'none' : `${r.firstMs} ms`
-    const pieces = `${r.pieces} piece${r.pieces === 1 ? '' : 's'}`
-    const fixes = r.fixes ? `, ${r.fixes} word map${r.fixes === 1 ? '' : 's'}${r.unfixed ? ` (${r.unfixed} failed)` : ''}` : ''
-    log.info(`speak: translation #${n} end: ${r.ok ? 'ok' : cancelled ? 'cancelled' : 'failed'}, ${Date.now() - t0} ms, ${pieces}, first sentence ${first}${fixes}`)
-    if (said) {
-      // A stale reply (a newer one, the tab's turn, a stop) is stopped where it is: ending it would have the worker
-      // say all it got so far, the voice going on about the old reply. A finished or failed one ends with what it has.
-      // Only while the worker still has it: a Repeat plays under the same id (it replaced this one), and a stop by id
-      // after this one's end would stop the replay.
-      if (cancelled) {
-        if (!over) runtime.stop({ id })
-      } else runtime.end(id)
-      replies.settle(tabId, t.gen)
-      if (!r.ok && !cancelled) fail('translation: ' + r.reason + '; stopped reading there')
-      return
-    }
-    // Nothing said yet: either the reply went stale (nothing is said) or the translation failed (English is).
-    if (r.ok || cancelled) return
-    fail('translation: ' + r.reason + '; spoke the original text')
-    await sayWhole(tabId, t, p.en, base, startedAt)
   }
 
   function sayAnnouncement(a) {
@@ -785,7 +661,7 @@ function createSpeak(ctx, deps = {}) {
         const startedAt = Date.now()
         const s = await fresh()
         if (s.paused || !ready() || !runtime) return
-        const plan = await prepare(a.text, s, ac.signal, { kind: a.kind, startedAt })
+        const plan = planFor(a.text, s, { announcement: true })
         if (!plan || ac.signal.aborted || !(await stillWanted(startedAt)) || ac.signal.aborted) return
         const res = await runtime.say({
           id: crypto.randomUUID(),

@@ -19,19 +19,13 @@ test('parse: status by default, stop, help, and nothing else', T, () => {
 
 test('status prints the runtime state and the last error', T, () => {
   const st = { phase: 'ready', voices: { en: true, ru: true }, worker: 'up', player: 'afplay', supported: true }
-  const out = statusText({ st, s: defaults(), last: { error: 'translation: the translation took over 30 s' }, onTabs: 2 })
+  const out = statusText({ st, s: defaults(), last: { error: 'reply: the voice failed' }, onTabs: 2 })
   assert.match(out, /Voices: +ready \(English, Russian\)/)
   assert.match(out, /Worker: +up/)
   assert.match(out, /Player: +afplay/)
   assert.match(out, /2 tabs on in this window/)
-  assert.match(out, /Translation: +off/)
-  assert.match(out, /Last error: +translation: the translation took over 30 s/)
-})
-
-test('status names the picked language', T, () => {
-  const st = { phase: 'ready', voices: { en: true, ru: false }, worker: 'up', player: 'afplay', supported: true }
-  const s = { ...defaults(), translate: { to: 'pt-br', model: 'haiku', effort: 'low' } }
-  assert.match(statusText({ st, s }), /Translation: +into Portuguese \(Brazil\) with haiku, effort low/)
+  assert.match(out, /Last error: +reply: the voice failed/)
+  assert.doesNotMatch(out, /Translation/)
 })
 
 test('status while installing, missing, failed, unsupported and in server mode', T, () => {
@@ -54,6 +48,7 @@ test('status --json: phase, voices, player, worker pid, queue length, the last e
   assert.equal(j.queueLength, 1)
   assert.equal(j.lastError, 'x')
   assert.equal(j.testMode, true)
+  assert.equal('translate' in j, false)
   assert.equal(JSON.parse(statusJson({ st: {} })).workerPid, null)
   assert.match(statusText({ st, s: defaults(), testMode: true }), /TEST MODE/)
 })
